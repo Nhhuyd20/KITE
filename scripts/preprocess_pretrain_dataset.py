@@ -19,7 +19,7 @@ def parse_args():
     return args
 
 def preprocess_dataset(args):
-    with open(f"{args.data_path}all.smi", 'r') as f:
+    with open(f"{args.data_path}sampled_smiles_3.smi", 'r') as f:
             lines = f.readlines()
             smiless = [line.strip('\n') for line in lines]
 
