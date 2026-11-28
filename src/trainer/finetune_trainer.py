@@ -3,6 +3,7 @@ from torch import nn
 import numpy as np
 import os
 from copy import deepcopy
+from functools import partial
 class Trainer():
     def __init__(self, args, optimizer, lr_scheduler, loss_fn, evaluator, result_tracker, summary_writer, device, label_mean=None, label_std=None, ddp=False, local_rank=0):
         self.args = args
@@ -55,33 +56,61 @@ class Trainer():
         return avg_epoch_loss
     
     def fit(self, model, train_loader, val_loader, test_loader):
-        best_val_result,best_test_result,best_train_result = self.result_tracker.init(),self.result_tracker.init(),self.result_tracker.init()
+        best_train, best_val = self.fit_validation(model, train_loader, val_loader)
+        best_test, _ = self.eval(model, test_loader)
+        return best_train, best_val, float(np.mean(best_test))
+
+    def fit_validation(self, model, train_loader, val_loader, train_epoch=None):
+        """Train and restore the best epoch using only training and validation data."""
+        train_epoch = self.train_epoch if train_epoch is None else train_epoch
+        best_state = None
+        best_train = best_val = None
         best_epoch = 0
         self.train_loss_history.clear()
         self.val_loss_history.clear()
         for epoch in range(1, self.args.n_epochs+1):
             if self.ddp:
                 train_loader.sampler.set_epoch(epoch)
-            avg_train_loss = self.train_epoch(model, train_loader, epoch)
+            avg_train_loss = train_epoch(model, train_loader, epoch)
+            should_stop = False
             if self.local_rank == 0:
                 self.train_loss_history.append(avg_train_loss)
-            if self.local_rank == 0:
                 val_result, avg_val_loss = self.eval(model, val_loader)
-                test_result,_ = self.eval(model, test_loader)
-                train_result,_ = self.eval(model, train_loader)
+                train_result, _ = self.eval(model, train_loader)
                 self.val_loss_history.append(avg_val_loss)
-                print("Epoch", epoch)
-                if self.result_tracker.update(np.mean(best_val_result), np.mean(val_result)):
-                    best_val_result = val_result
-                    best_test_result = test_result
-                    best_train_result = train_result
+                val = float(np.mean(val_result))
+                if np.isfinite(val) and (best_val is None or self.result_tracker.update(best_val, val)):
+                    best_val = val
+                    best_train = float(np.mean(train_result))
                     best_epoch = epoch
-                print(np.mean(best_train_result), np.mean(best_val_result), np.mean(best_test_result))
-                print(f"{avg_train_loss:.3f}, {avg_val_loss:.3f} :Loss")                
-                if epoch - best_epoch >= 20:
-                    break
-            
-        return np.mean(best_train_result), np.mean(best_val_result), np.mean(best_test_result)
+                    best_state = {key: value.detach().to(device="cpu", copy=True)
+                                  for key, value in model.state_dict().items()}
+                print("Epoch {}: validation={:.6g}, train loss={:.6g}, validation loss={:.6g}".format(
+                    epoch, val, avg_train_loss, avg_val_loss))
+                should_stop = epoch - best_epoch >= 20
+            if self.ddp:
+                status = torch.tensor(int(should_stop), device=self.device)
+                torch.distributed.broadcast(status, src=0)
+                should_stop = bool(status.item())
+            if should_stop:
+                break
+        if self.ddp:
+            # All ranks restore the checkpoint that rank zero selected.
+            for key, value in model.state_dict().items():
+                if self.local_rank == 0 and best_state is not None:
+                    value.copy_(best_state[key])
+                torch.distributed.broadcast(value, src=0)
+            scores = torch.tensor([best_train, best_val] if best_state is not None else [float("nan")] * 2,
+                                  dtype=torch.float64, device=self.device)
+            torch.distributed.broadcast(scores, src=0)
+            best_train, best_val = scores.tolist()
+        elif best_state is not None:
+            model.load_state_dict(best_state)
+        if best_val is None or not np.isfinite(best_val):
+            raise ValueError("Validation did not produce a finite score.")
+        return best_train, best_val
+
+    @torch.no_grad()
     def eval(self, model, dataloader):
         model.eval()
         predictions_all = []
@@ -185,6 +214,7 @@ class L2SP_Trainer(Trainer):
 
     def train_epoch(self, spr, model, train_loader, epoch_idx):
         model.train()
+        total_epoch_loss = 0.0
         for batch_idx, batched_data in enumerate(train_loader):
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()
@@ -198,30 +228,12 @@ class L2SP_Trainer(Trainer):
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5)
             self.optimizer.step()
+            total_epoch_loss += loss.item()
             if self.summary_writer is not None:
                 self.summary_writer.add_scalar('Loss/train', loss, (epoch_idx-1)*len(train_loader)+batch_idx+1)
+        return total_epoch_loss / len(train_loader)
 
-
-    def fit(self, model, train_loader, val_loader, test_loader):
+    def fit_validation(self, model, train_loader, val_loader):
         source_model = deepcopy(model).to(self.device)
-        spr = SPRegularization(source_model, model)
-        best_val_result,best_test_result,best_train_result = self.result_tracker.init(),self.result_tracker.init(),self.result_tracker.init()
-        best_epoch = 0
-        for epoch in range(1, self.args.n_epochs+1):
-            if self.ddp:
-                train_loader.sampler.set_epoch(epoch)
-            self.train_epoch(spr, model, train_loader, epoch)
-            if self.local_rank == 0:
-                val_result, _ = self.eval(model, val_loader)
-                test_result, _ = self.eval(model, test_loader)
-                train_result, _ = self.eval(model, train_loader)
-                if self.result_tracker.update(np.mean(best_val_result), np.mean(val_result)):
-                    best_val_result = val_result
-                    best_test_result = test_result
-                    best_train_result = train_result
-                    best_epoch = epoch
-                    print(np.mean(best_train_result), np.mean(best_val_result), np.mean(best_test_result))
-                if epoch - best_epoch >= 20:
-                    break
-        return np.mean(best_train_result), np.mean(best_val_result), np.mean(best_test_result)
-    
+        train_epoch = partial(self.train_epoch, SPRegularization(source_model, model))
+        return super().fit_validation(model, train_loader, val_loader, train_epoch=train_epoch)

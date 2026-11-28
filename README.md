@@ -47,7 +47,7 @@ KITE/
 │   ├── model/light.py           # BEAM / LiGhT graph transformer
 │   ├── trainer/                 # pre-train & fine-tune trainers, evaluator, scheduler
 │   └── model_config.py          # model hyperparameters (config `base`)
-├── scripts/                     # ← every runnable entry point lives here
+├── scripts/                     # Model training, evaluation, and utilities
 │   ├── preprocess_pretrain_dataset.py
 │   ├── train_kpgt.py
 │   ├── preprocess_downstream_dataset.py
@@ -57,156 +57,145 @@ KITE/
 │   ├── evaluation.py
 │   ├── extract_features.py
 │   └── plot_training_loss.py
-├── datasets/                    # ← you create this (see "Download data")
+├── datasets/                    # pretraining data (see "Download data")
+├── datasets64/                  # downstream datasets and splits
 ├── models/                      # ← you create this (see "Download data")
 └── environment.yml
 ```
 
-> **Important:** all scripts use relative paths (`sys.path.append("..")`, `../datasets/`, `../models/`).
-> Always `cd scripts` before running anything.
+Run the commands below from the stated directory. The examples use `scripts/` as the
+working directory for the original training and evaluation entry points.
 
-## 1. Setup environment
+## 1. Set up the environment
 
-```bash
-git clone https://github.com/Nhhuyd20/KITE.git
-cd KITE
+### Docker on a Linux NVIDIA host
 
-conda env create -f environment.yml
-conda activate KPGT
-```
-
-Core dependencies pinned by `environment.yml`:
-
-| Package | Version | Notes |
-|---|---|---|
-| Python | 3.7.13 | |
-| PyTorch | 1.10.0 | built against CUDA 11.3 / cuDNN 8.2 |
-| CUDA toolkit | 11.3.1 | |
-| **DGL** | **0.7.2** | conda package `dgl-cuda11.3` (channel `dglteam`) |
-| **DGL-LifeSci** | **0.2.9** | installed via pip |
-| RDKit | 2021.09.2 | |
-| NumPy / pandas / SciPy | 1.21.5 / 1.3.5 / 1.7.3 | |
-| scikit-learn | 1.0.2 | |
-| TensorBoard | 2.6.0 | |
-
-If your GPU driver does not support CUDA 11.3, replace `dgl-cuda11.3=0.7.2` and the `pytorch` line in `environment.yml` with the matching CUDA build — but keep DGL at **0.7.x**, because `src/data/collator.py` and `src/data/featurizer.py` rely on the DGL 0.7 graph API and break on DGL ≥ 1.0.
-
-Check the installed versions and that the GPU is visible:
+Build the Linux x86-64 image from the repository root. The host needs a compatible
+NVIDIA driver and a Docker installation configured with the NVIDIA Container
+Toolkit.
 
 ```bash
-python -c "import torch, dgl, dgllife, rdkit; \
-print('torch', torch.__version__, '| cuda', torch.cuda.is_available()); \
-print('dgl', dgl.__version__, '| dgllife', dgllife.__version__, '| rdkit', rdkit.__version__)"
+docker build --platform linux/amd64 -t kite:revision-dd .
+docker run --rm --gpus all kite:revision-dd python -c 'import dgl, torch; assert torch.cuda.is_available(); assert dgl.graph(([0], [1])).to("cuda").num_edges() == 1; print(torch.__version__, torch.version.cuda, dgl.__version__, torch.cuda.get_device_name(0))'
 ```
 
-Expected output:
+After preparing the input directories below, open a container shell from the
+repository root. The mounted folders let the container write caches, checkpoints,
+and logs as the host user.
 
+```bash
+mkdir -p datasets results/tensorboard
+docker run --rm -it --gpus all --user "$(id -u):$(id -g)" --env HOME=/tmp \
+  --mount "type=bind,src=$(pwd)/datasets,dst=/opt/kite/datasets" \
+  --mount "type=bind,src=$(pwd)/datasets64,dst=/opt/kite/datasets64" \
+  --mount "type=bind,src=$(pwd)/models,dst=/opt/kite/models" \
+  --mount "type=bind,src=$(pwd)/results,dst=/opt/kite/results" \
+  --mount "type=bind,src=$(pwd)/results/tensorboard,dst=/opt/kite/scripts/tensorboard" \
+  --workdir /opt/kite/scripts kite:revision-dd bash
 ```
-torch 1.10.0 | cuda True
-dgl 0.7.2 | dgllife 0.2.9 | rdkit 2021.09.2
+
+### Conda on a Linux NVIDIA host
+
+From the repository root:
+
+```bash
+conda env create -f environment-linux-gpu.yml
+conda activate kite
 ```
 
-## 2. Download data and pre-trained model
+[`environment-linux-gpu.yml`](environment-linux-gpu.yml) pins Python 3.7,
+PyTorch 1.10, CUDA 11.3, DGL 0.7.2 and the scientific dependencies. Use a host
+GPU compatible with this stack.
 
-Datasets, splits and the pre-trained KITE checkpoint are hosted on Google Drive:
+## 2. Download data and pretrained weights
 
-**https://drive.google.com/drive/folders/1fKLCC5Lvg2vKEl_o1sF9cVRP3uFytQOI?usp=drive_link**
+The source for the benchmark datasets and scaffold splits is the
+[KPGT data release](https://figshare.com/articles/online_resource/datasets/19914811).
+The [original KITE data location](https://drive.google.com/drive/folders/1fKLCC5Lvg2vKEl_o1sF9cVRP3uFytQOI?usp=drive_link)
+is recorded here for reference. Use the original downstream CSV row order with
+the corresponding split files. Follow the [release checklist](docs/release.md)
+to prepare the versioned KITE archive and its persistent link.
 
-Unzip the archives into the repository root so that the layout looks like this:
+The main KITE pretrained checkpoint used in the revision is
+`base_64_1e6.pth`. Check its SHA-256 before running:
 
+```text
+121f798208d01c8448eb0f170351666d029a08fd881ddfd8cc4b49dbaff1fcc5
 ```
+
+Arrange the inputs relative to the repository root:
+
+```text
 KITE/
 ├── datasets/
-│   ├── chembl29/                       # pre-training corpus
-│   │   ├── sampled_smiles_3.smi        # 965,812 SMILES, one per line
-│   │   ├── rdkfp1-7_512.npz            # produced by preprocessing
-│   │   └── molecular_descriptors.npz   # produced by preprocessing
-│   └── bace/                           # one folder per downstream dataset
-│       ├── bace.csv                    # columns: smiles, <task_1>, ...
-│       ├── splits/
-│       │   ├── scaffold-0.npy          # [train_idx, val_idx, test_idx]
-│       │   ├── scaffold-1.npy
-│       │   └── scaffold-2.npy
-│       ├── bace_5.pkl                  # DGL graphs (produced by preprocessing)
-│       ├── rdkfp1-7_512.npz
-│       └── molecular_descriptors.npz
+│   └── chembl29/
+│       └── sampled_smiles_3.smi
+├── datasets64/
+│   └── bace/
+│       ├── bace.csv
+│       └── splits/
+│           ├── scaffold-0.npy
+│           ├── scaffold-1.npy
+│           └── scaffold-2.npy
 └── models/
-    ├── pretrained/base/base.pth        # pre-trained KITE backbone
-    └── downstream/<dataset>/*.pth      # fine-tuned checkpoints
+    └── pretrained/base/base_64_1e6.pth
 ```
 
-## 3. Pre-training
+Repeat the downstream layout for other datasets, including FreeSolv for the
+regression example. The KITE overlap and baseline analyses use the split files
+from the corresponding runs. For published UMAP benchmarks, place the archived
+`umap-0.npy`, `umap-1.npy` and `umap-2.npy` in each dataset's `splits/` folder.
 
-Skip this section if you use the released `base.pth`.
+## 3. Pretraining
 
-### Step 1 — Extract fingerprints and descriptors
+From `scripts/`, generate descriptors and fingerprints from the 965,812-SMILES
+corpus and start a GPU pretraining run. The example writes to a separate directory
+from the released checkpoint.
 
 ```bash
-cd scripts
-python preprocess_pretrain_dataset.py --data_path ../datasets/chembl29/ --n_jobs 32
+mkdir -p ../models/pretrained/reproduced
+python preprocess_pretrain_dataset.py --data_path ../datasets/chembl29/ --n_jobs 8
+python train_kpgt.py --config base --data_path ../datasets/chembl29/ \
+    --save_path ../models/pretrained/reproduced/ --n_steps 100000 \
+    --n_threads 8 --n_devices 1 --seed 22
 ```
 
-Produces `rdkfp1-7_512.npz` (512-bit RDKit fingerprints) and `molecular_descriptors.npz` (200 normalized RDKit-2D descriptors). Budget several hours for the full corpus.
+## 4. Fine-tune and evaluate
 
-
-
-### Step 2 — Run pre-training
-
-python train_kpgt.py \
-    --config base \
-    --data_path ../datasets/chembl29/ \
-    --save_path ../models/pretrained/base/ \
-    --n_steps 100000 \
-    --n_threads 8 \
-    --n_devices 1 \
-    --seed 22
-
-
-Model hyperparameters (768-d embeddings, 12 layers, 12 heads, path length 5, masking rate 0.5) are defined in `src/model_config.py` under the key `base`.
-
-
-## 4. Fine-tuning
-
-### Step 1 — Preprocess the downstream dataset
-
-Builds the molecular line graphs and extracts fingerprints and descriptors:
+Run from `scripts/` or from the container shell opened above. Preprocessing
+writes the DGL graph cache, 512-bit fingerprint matrix, and 200 molecular
+descriptors under each dataset directory.
 
 ```bash
-cd scripts
-python preprocess_downstream_dataset.py --data_path ../datasets64/ --dataset bace --n_jobs 8
+python preprocess_downstream_dataset.py --data_path ../datasets64 --dataset bace --n_jobs 4
+python preprocess_downstream_dataset.py --data_path ../datasets64 --dataset freesolv --n_jobs 4
+mkdir -p ../models/downstream
 ```
 
-### Step 2 — Fine-tune
-
-**Classification**
+Run one epoch first for a clean-install check. These commands use the
+validation-selected checkpoint and report the held-out test score.
 
 ```bash
-python finetune.py \
-    --config base \
-    --model_path ../models/pretrained/base/base.pth \
-    --data_path ../datasets64/ \
-    --dataset bace \
-    --dataset_type classification \
-    --metric rocauc \
-    --split scaffold-0 \
-    --n_epochs 50 --batch_size 32 \
-    --lr 3e-5 --dropout 0 --weight_decay 0
+python finetune.py --config base --model_path ../models/pretrained/base/base_64_1e6.pth \
+    --data_path ../datasets64 --dataset bace --dataset_type classification \
+    --metric rocauc --split scaffold-0 --seed 22 --n_epochs 1 --n_threads 1 \
+    --lr 3e-5 --dropout 0 --weight_decay 0 --checkpoint_out ../models/downstream/bace-smoke.pth \
+    --output_dir ../results/bace-smoke
+python evaluation.py --config base --model_path ../models/downstream/bace-smoke.pth \
+    --data_path ../datasets64 --dataset bace --dataset_type classification \
+    --metric rocauc --split scaffold-0
+
+python finetune.py --config base --model_path ../models/pretrained/base/base_64_1e6.pth \
+    --data_path ../datasets64 --dataset freesolv --dataset_type regression \
+    --metric rmse --split scaffold-0 --seed 22 --n_epochs 1 --n_threads 1 \
+    --lr 3e-5 --dropout 0 --weight_decay 0 --checkpoint_out ../models/downstream/freesolv-smoke.pth
+python evaluation.py --config base --model_path ../models/downstream/freesolv-smoke.pth \
+    --data_path ../datasets64 --dataset freesolv --dataset_type regression \
+    --metric rmse --split scaffold-0
 ```
 
-**Regression**
-
-```bash
-python finetune.py \
-    --config base \
-    --model_path ../models/pretrained/base/base.pth \
-    --data_path ../datasets64/ \
-    --dataset freesolv \
-    --dataset_type regression \
-    --metric rmse \
-    --split scaffold-0 \
-    --n_epochs 50 --batch_size 32 \
-    --lr 3e-5 --dropout 0 --weight_decay 0
-```
+The one-epoch runs check installation and file compatibility. Use the experiment's
+recorded epoch cap and hyperparameters when reproducing reported scores.
 
 ### Benchmark datasets
 
@@ -224,7 +213,7 @@ python finetune.py \
 | `lipo`     | regression | `rmse` | 4,200 | 1 |
 | `freesolv` | regression | `rmse` | 642 | 1 |
 
-Supported metrics: `rocauc`, `ap`, `mcc`, `acc` (classification) and `rmse`, `mae`, `r2`, `spearman`, `pearson` (regression). To reproduce the MCC / Average-Precision tables in the paper, rerun the same command with `--metric mcc` or `--metric ap`.
+Supported metrics: `rocauc`, `ap`, `mcc`, `acc` (classification) and `rmse`, `mae`, `r2`, `spearman`, `pearson` (regression). Evaluate the same selected checkpoint with `evaluation.py --metric mcc` or `--metric ap` to obtain additional classification metrics.
 
 ### Recommended hyperparameter grid
 
@@ -246,7 +235,34 @@ Supported metrics: `rocauc`, `ap`, `mcc`, `acc` (classification) and `rmse`, `ma
 | `--use_l2sp`   | L2-SP regularization toward the pre-trained weights | `--l2sp_weight` |
 | `--use_reinit` | Re-initialize the top-N Transformer layers | `--reinit_n_layers` |
 
-## 5. Extract latent features
+## 5. Reproduce model selection, splits, and loss curves
+
+Run the scripts from `scripts/`. Inspect the default six-candidate HPO grid first:
+
+```bash
+python run_hpo.py --model_path ../models/pretrained/base/base_64_1e6.pth \
+    --data_path ../datasets64 --dataset bace --dataset_type classification \
+    --metric rocauc --splits scaffold-0 scaffold-1 scaffold-2 --dry_run
+```
+
+Omit `--dry_run` to run the search. Candidate training uses the train and validation
+splits. The selected checkpoints alone are evaluated on the held-out test splits.
+
+Generate an example UMAP split without replacing an archived split:
+
+```bash
+python umap_split.py --data_path ../datasets64 --dataset bace \
+    --split_name umap-example --seed 0
+```
+
+Plot an exported training and validation loss CSV with:
+
+```bash
+python plot_training_loss.py --loss_csv ../results/bace-smoke/loss_history.csv \
+    --output ../results/bace-smoke/loss.png
+```
+
+## 6. Extract latent features
 
 Export the pre-trained molecular embeddings for any dataset — useful for clustering, t-SNE/UMAP visualisation, or as descriptors for a classical ML model.
 
@@ -260,16 +276,16 @@ python preprocess_downstream_dataset.py --data_path ../datasets64/ --dataset bac
 python extract_features.py \
     --config base \
     --name kite_base \
-    --model_path ../models/pretrained/base/base.pth \
+    --model_path ../models/pretrained/base/base_64_1e6.pth \
     --data_path ../datasets64/ \
     --dataset bace
 ```
 
-The result is saved to `../datasets/bace/kpgt_kite_base.npz` under the key `fps`:
+The result is saved to `../datasets64/bace/kpgt_kite_base.npz` under the key `fps`:
 
 ```python
 import numpy as np
-fps = np.load("../datasets/bace/kpgt_kite_base.npz")["fps"]
+fps = np.load("../datasets64/bace/kpgt_kite_base.npz")["fps"]
 print(fps.shape)   # (n_molecules, 2304)
 ```
 

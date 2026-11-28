@@ -31,17 +31,19 @@ def seed_worker(worker_id):
     np.random.seed(worker_seed)
     random.seed(worker_seed)
 def parse_args():
-    parser = argparse.ArgumentParser(description="Arguments for training LiGhT")
+    parser = argparse.ArgumentParser(description="Evaluate a fine-tuned KITE checkpoint")
     parser.add_argument("--seed", type=int, default=22)
     parser.add_argument("--n_epochs", type=int, default=50)
 
     parser.add_argument("--config", type=str, required=True)
     parser.add_argument("--model_path", type=str, required=True)
-    parser.add_argument("--dataset", type=str)
-    parser.add_argument("--data_path", type=str)
+    parser.add_argument("--dataset", type=str, required=True)
+    parser.add_argument("--data_path", type=str, required=True)
     parser.add_argument("--dataset_type", type=str, required=True)
     parser.add_argument("--metric", type=str, required=True)
     parser.add_argument("--split", type=str, required=True)
+    parser.add_argument("--n_predictor_layers", type=int, default=2)
+    parser.add_argument("--d_predictor_hidden", type=int, default=256)
 
     parser.add_argument("--n_threads", type=int, default=1)
     args = parser.parse_args()
@@ -94,24 +96,42 @@ def finetune(args):
         n_node_types=vocab.vocab_size
     ).to(device)
     # Finetuning Setting
-    model.predictor = get_predictor(d_input_feats=config['d_g_feats']*3, n_tasks=train_dataset.n_tasks, n_layers=2, predictor_drop=0, device=device, d_hidden_feats=256)
-    model.load_state_dict({k.replace('module.',''):v for k,v in torch.load(f'{args.model_path}').items()})
+    model.predictor = get_predictor(
+        d_input_feats=config['d_g_feats'] * 3, n_tasks=train_dataset.n_tasks,
+        n_layers=args.n_predictor_layers, predictor_drop=0, device=device,
+        d_hidden_feats=args.d_predictor_hidden,
+    )
     del model.md_predictor
     del model.fp_predictor
     del model.node_predictor
+    checkpoint = torch.load(args.model_path, map_location='cpu')
+    state = checkpoint.get('state_dict', checkpoint)
+    pretraining_heads = ('md_predictor.', 'fp_predictor.', 'node_predictor.')
+    weights = {}
+    for name, value in state.items():
+        normalized_name = name[7:] if name.startswith('module.') else name
+        if not normalized_name.startswith(pretraining_heads):
+            weights[normalized_name] = value
+    model.load_state_dict(weights)
     print("model have {}M paramerters in total".format(sum(x.numel() for x in model.parameters())/1e6))
-    optimizer, lr_scheduler, loss_fn, summary_writer = None, None, None, None
 
     if args.dataset_type == 'classification':
+        loss_fn = nn.BCEWithLogitsLoss(reduction='none')
         evaluator = Evaluator(args.dataset, args.metric, train_dataset.n_tasks)
     else:
+        loss_fn = nn.MSELoss(reduction='none')
         evaluator = Evaluator(args.dataset, args.metric, train_dataset.n_tasks, mean=train_dataset.mean.numpy(), std=train_dataset.std.numpy())
     result_tracker = Result_Tracker(args.metric)
-    trainer = Trainer(args, optimizer, lr_scheduler, loss_fn, evaluator, result_tracker, summary_writer, device=device,model_name='LiGhT', label_mean=train_dataset.mean.to(device) if train_dataset.mean is not None else None, label_std=train_dataset.std.to(device) if train_dataset.std is not None else None)
-    best_train = trainer.eval(model, train_loader)
-    best_val = trainer.eval(model, val_loader)
-    best_test = trainer.eval(model, test_loader)
-    print(f"train: {best_train:.3f}, val: {best_val:.3f}, test: {best_test:.3f}")
+    trainer = Trainer(
+        args, None, None, loss_fn, evaluator, result_tracker, None, device=device,
+        label_mean=train_dataset.mean.to(device) if train_dataset.mean is not None else None,
+        label_std=train_dataset.std.to(device) if train_dataset.std is not None else None,
+    )
+    with torch.no_grad():
+        train_score, _ = trainer.eval(model, train_loader)
+        val_score, _ = trainer.eval(model, val_loader)
+        test_score, _ = trainer.eval(model, test_loader)
+    print(f"train: {np.mean(train_score):.3f}, val: {np.mean(val_score):.3f}, test: {np.mean(test_score):.3f}")
 if __name__ == '__main__':
     args = parse_args()
     set_random_seed(args.seed)

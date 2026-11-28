@@ -1,5 +1,6 @@
+from pathlib import Path
 import sys
-sys.path.append('..')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.utils import set_random_seed
 import argparse
@@ -12,6 +13,7 @@ from torch.nn import MSELoss, BCEWithLogitsLoss, SmoothL1Loss
 import numpy as np
 import random
 import csv
+import tempfile
 from src.data.featurizer import Vocab, N_ATOM_TYPES, N_BOND_TYPES
 from src.data.finetune_dataset import MoleculeDataset
 from src.data.collator import Collator_tune
@@ -27,13 +29,13 @@ def parse_args():
     """
     Parse command line arguments
     """
-    parser = argparse.ArgumentParser(description="Arguments for training LiGhT")
+    parser = argparse.ArgumentParser(description="Arguments for training LiGhT", allow_abbrev=False)
     parser.add_argument("--seed", type=int, default=22)
     parser.add_argument("--n_threads", type=int, default=8)
     
     # Experiment settings
     parser.add_argument("--config", type=str, default='base')
-    parser.add_argument("--model_path", type=str, required=True)
+    parser.add_argument("--model_path", type=str, help="Pretrained weights for fine-tuning.")
     parser.add_argument("--dataset", type=str, required=True)
     parser.add_argument("--data_path", type=str, required=True)
     parser.add_argument("--dataset_type", type=str, required=True, choices=["classification", 'regression'])
@@ -67,12 +69,21 @@ def parse_args():
     parser.add_argument("--use_reinit", action='store_true')
     parser.add_argument("--reinit_n_layers", type=int, default=3, choices=[1,2,3,4])
 
-    parser.add_argument("--output_dir", type=str, default=None,
-                        help="Directory to save results and loss history. "
-                            "If None, defaults to './results_{dataset}_{split}'.")
-    parser.add_argument('--output_file', type=str, default=None, 
-                        help="Đường dẫn file CSV để lưu SMILES và nhãn của tập test.")
+    parser.add_argument("--output_dir", type=Path, help="Directory to save loss_history.csv during training.")
+    parser.add_argument("--output_file", type=str, help="Optional CSV of held-out test SMILES and labels.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--validation_only", action="store_true", help="Train with the test split held back.")
+    mode.add_argument("--evaluate_checkpoint", type=Path, help="Evaluate a saved fine-tuned checkpoint once.")
+    parser.add_argument("--checkpoint_out", type=Path, help="Save the weights from the best validation epoch.")
     args = parser.parse_args()
+    if args.evaluate_checkpoint is None and args.model_path is None:
+        parser.error("--model_path is required for fine-tuning.")
+    if args.evaluate_checkpoint is not None and (args.checkpoint_out or args.output_dir):
+        parser.error("Output checkpoints and loss histories are available during training.")
+    if args.validation_only and args.output_file:
+        parser.error("--output_file requires test evaluation.")
+    if args.n_epochs < 1:
+        parser.error("--n_epochs must be positive.")
     return args
 
 def init_params(module):
@@ -149,11 +160,25 @@ def get_predictor(d_input_feats, n_tasks, n_layers, predictor_drop, device, d_hi
     predictor.apply(lambda module: init_params(module))
     return predictor.to(device)
 
+
+def save_weights(model, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix="." + path.name, delete=False) as handle:
+            temporary = Path(handle.name)
+            torch.save(model.state_dict(), handle)
+        os.replace(str(temporary), str(path))
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
+
+
 def finetune(args):
     """
     Fine-tune model
     """
-    set_random_seed(args.seed)
+    set_random_seed(args.seed, n_threads=max(1, args.n_threads))
     config = config_dict[args.config]
     vocab = Vocab(N_ATOM_TYPES, N_BOND_TYPES)
     g = torch.Generator()
@@ -163,32 +188,20 @@ def finetune(args):
 
     # Dataset loading
     train_dataset = MoleculeDataset(root_path=args.data_path, dataset=args.dataset, dataset_type=args.dataset_type, split_name=f'{args.split}', split='train')
-    val_dataset = MoleculeDataset(root_path=args.data_path, dataset=args.dataset, dataset_type=args.dataset_type, split_name=f'{args.split}', split='val')
-    test_dataset = MoleculeDataset(root_path=args.data_path, dataset=args.dataset, dataset_type=args.dataset_type, split_name=f'{args.split}', split='test')
-    # === BẮT ĐẦU: Logic ghi file CSV đã được sửa lỗi ===
-    if args.output_file:
-        print(f"Đang lưu tập test (SMILES và nhãn) vào file CSV: {args.output_file}")
-        try:
-            test_smiles = test_dataset.smiless
-            test_labels = test_dataset.labels
-            
-            with open(args.output_file, 'w', newline='', encoding='utf-8') as csvfile:
-                csv_writer = csv.writer(csvfile)
-                csv_writer.writerow(['smiles', 'label'])
-                
-                for i in range(len(test_smiles)):
-                    label_tensor = test_labels[i]
-                    label_list = label_tensor.tolist()
-                    label_as_string = ','.join(map(str, label_list))
-                    csv_writer.writerow([test_smiles[i], label_as_string])
+    def loader(dataset, training=False):
+        return DataLoader(dataset, batch_size=args.batch_size, shuffle=training, num_workers=args.n_threads,
+                          worker_init_fn=seed_worker, generator=g, drop_last=training, collate_fn=collator)
 
-            print(f"Lưu thành công tập test vào file CSV: {args.output_file}")
-        except IOError as e:
-            print(f"Lỗi: Không thể ghi vào file {args.output_file}. Chi tiết: {e}")
-    # === KẾT THÚC: Logic ghi file CSV đã được sửa lỗi ===
-    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=args.n_threads, worker_init_fn=seed_worker, generator=g, drop_last=True, collate_fn=collator)
-    val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.n_threads, worker_init_fn=seed_worker, generator=g, drop_last=False, collate_fn=collator)
-    test_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.n_threads, worker_init_fn=seed_worker, generator=g, drop_last=False, collate_fn=collator)
+    def test_loader():
+        dataset = MoleculeDataset(root_path=args.data_path, dataset=args.dataset, dataset_type=args.dataset_type,
+                                  split_name=args.split, split="test")
+        if args.output_file:
+            with open(args.output_file, "w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["smiles", "label"])
+                for smiles, labels in zip(dataset.smiless, dataset.labels):
+                    writer.writerow([smiles, ",".join(map(str, labels.tolist()))])
+        return loader(dataset)
 
     # Model loading
     model = LiGhT(
@@ -209,15 +222,15 @@ def finetune(args):
     ).to(device)
     
     # Fine-tuning settings
-    model.load_state_dict({k.replace('module.', ''): v for k, v in torch.load(f'{args.model_path}').items()})
+    if args.evaluate_checkpoint is None:
+        pretrained = torch.load(args.model_path, map_location="cpu")
+        model.load_state_dict({key[7:] if key.startswith("module.") else key: value
+                               for key, value in pretrained.items()})
     model.predictor = get_predictor(d_input_feats=config['d_g_feats'] * 3, n_tasks=train_dataset.n_tasks, n_layers=args.n_predictor_layers, predictor_drop=args.dropout, device=device, d_hidden_feats=args.d_predictor_hidden)
     del model.md_predictor
     del model.fp_predictor
     del model.node_predictor
     print("Total model parameters: {:.2f}M".format(sum(x.numel() for x in model.parameters()) / 1e6))
-
-    optimizer = transformers.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    lr_scheduler = transformers.get_polynomial_decay_schedule_with_warmup(optimizer, args.n_epochs * len(train_dataset) // args.batch_size // 5, args.n_epochs * len(train_dataset) // args.batch_size, 1e-9)
 
     if args.metric in ['spearman', 'pearson']:
         loss_fn = SmoothL1Loss(reduction='none')
@@ -239,6 +252,24 @@ def finetune(args):
     result_tracker = Result_Tracker(args.metric)
     summary_writer = None
 
+    if args.evaluate_checkpoint is not None:
+        model.load_state_dict(torch.load(str(args.evaluate_checkpoint), map_location="cpu"))
+        trainer = Trainer(args, None, None, loss_fn, evaluator, result_tracker, summary_writer, device=device,
+                          label_mean=torch.from_numpy(mean).to(device) if mean is not None else None,
+                          label_std=torch.from_numpy(std).to(device) if std is not None else None)
+        score, _ = trainer.eval(model, test_loader())
+        print("Test: {:.17g}".format(float(np.mean(score))))
+        return
+
+    val_dataset = MoleculeDataset(root_path=args.data_path, dataset=args.dataset, dataset_type=args.dataset_type,
+                                  split_name=args.split, split="val")
+    train_loader, val_loader = loader(train_dataset, training=True), loader(val_dataset)
+    if not len(train_loader) or not len(val_loader):
+        raise ValueError("Empty training or validation loader. Check the split and batch size.")
+
+    optimizer = transformers.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    lr_scheduler = transformers.get_polynomial_decay_schedule_with_warmup(optimizer, args.n_epochs * len(train_dataset) // args.batch_size // 5, args.n_epochs * len(train_dataset) // args.batch_size, 1e-9)
+
     # Fine-tuning
     if args.use_flag:
         trainer = FLAG_Trainer(args, config['d_g_feats'], optimizer, lr_scheduler, loss_fn, evaluator, result_tracker, summary_writer, device=device, label_mean=torch.from_numpy(mean).to(device) if mean is not None else None, label_std=torch.from_numpy(std).to(device) if std is not None else None)
@@ -257,39 +288,22 @@ def finetune(args):
     else:
         trainer = Trainer(args, optimizer, lr_scheduler, loss_fn, evaluator, result_tracker, summary_writer, device=device, label_mean=torch.from_numpy(mean).to(device) if mean is not None else None, label_std=torch.from_numpy(std).to(device) if std is not None else None)
 
-    best_train, best_val, best_test = trainer.fit(model, train_loader, val_loader, test_loader)
-    print(f"Training: {best_train:.3f}, Validation: {best_val:.3f}, Test: {best_test:.3f}")
-    
-# #Save file calculate loss of train and valid
-#     is_main_process = not trainer.ddp or trainer.local_rank == 0
-#     if is_main_process:
-#         if args.output_dir is None:
-#             base_dir = "."
-#         else:
-#             base_dir = args.output_dir
-#         run_dir_name = f"results_{args.dataset}_{args.split}"
-#         output_dir_path = os.path.join(base_dir, run_dir_name)
-#         print(f"Output directory set to: {os.path.abspath(output_dir_path)}")
-#         os.makedirs(output_dir_path, exist_ok=True)
-    
-#         train_loss_filename = os.path.join(output_dir_path, f"train_losses_{args.config}.npy")
-#         val_loss_filename = os.path.join(output_dir_path, f"val_losses_{args.config}.npy")
-
-#         # Kiểm tra xem thuộc tính history có tồn tại không
-#         if hasattr(trainer, 'train_loss_history') and hasattr(trainer, 'val_loss_history'):
-#             try:
-#                 # Kiểm tra list không rỗng trước khi lưu
-#                 if trainer.train_loss_history and trainer.val_loss_history:
-#                     np.save(train_loss_filename, np.array(trainer.train_loss_history))
-#                     np.save(val_loss_filename, np.array(trainer.val_loss_history))
-#                     print("\nSaved training loss history to:", train_loss_filename)
-#                     print("Saved validation loss history to:", val_loss_filename)
-#                 else:
-#                     print("\nWarning: Loss history is empty. No files saved.")
-#             except Exception as e:
-#                 print("\nError saving loss history files:", e)
-#         else:
-#             print("\nWarning: Loss history attributes not found in trainer object.")
+    best_train, best_val = trainer.fit_validation(model, train_loader, val_loader)
+    if args.checkpoint_out:
+        save_weights(model, args.checkpoint_out)
+    if args.output_dir:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        with (args.output_dir / "loss_history.csv").open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["epoch", "train_loss", "valid_loss"])
+            for epoch, (train_loss, valid_loss) in enumerate(
+                    zip(trainer.train_loss_history, trainer.val_loss_history), start=1):
+                writer.writerow([epoch, train_loss, valid_loss])
+    if args.validation_only:
+        print("Validation: {:.17g}".format(best_val))
+    else:
+        test, _ = trainer.eval(model, test_loader())
+        print("Training: {:.3f}, Validation: {:.3f}, Test: {:.3f}".format(best_train, best_val, float(np.mean(test))))
             
 if __name__ == '__main__':
     args = parse_args()

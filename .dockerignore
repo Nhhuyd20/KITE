@@ -1,0 +1,10 @@
+.git
+**/.DS_Store
+**/__pycache__
+**/*.pyc
+datasets
+datasets64
+models
+results
+cluster_results
+**/logs
