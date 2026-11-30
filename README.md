@@ -109,15 +109,17 @@ GPU compatible with this stack.
 
 ## 2. Download data and pretrained weights
 
-The source for the benchmark datasets and scaffold splits is the
-[KPGT data release](https://figshare.com/articles/online_resource/datasets/19914811).
-The [original KITE data location](https://drive.google.com/drive/folders/1fKLCC5Lvg2vKEl_o1sF9cVRP3uFytQOI?usp=drive_link)
-is recorded here for reference. Use the original downstream CSV row order with
-the corresponding split files. Follow the [release checklist](docs/release.md)
-to prepare the versioned KITE archive and its persistent link.
+Download the pretrained weights, pre-training SMILES, UMAP split files, and
+revision results from the [KITE data and checkpoints archive on Zenodo](https://doi.org/10.5281/zenodo.24629477).
+The [KITE v1.1 source code](https://doi.org/10.5281/zenodo.24632109) is archived separately.
 
-The main KITE pretrained checkpoint used in the revision is
-`base_64_1e6.pth`. Check its SHA-256 before running:
+The benchmark datasets and scaffold splits are available from the
+[KPGT data release](https://figshare.com/articles/online_resource/datasets/19914811).
+Use the original downstream CSV row order with its corresponding split files.
+The [original KITE Google Drive folder](https://drive.google.com/drive/folders/1fKLCC5Lvg2vKEl_o1sF9cVRP3uFytQOI?usp=drive_link) is a mirror.
+
+Extract `checkpoints/base_64_1e6.pth` from the Zenodo data archive and place it
+at `models/pretrained/base/base_64_1e6.pth`. Verify its SHA-256 checksum:
 
 ```text
 121f798208d01c8448eb0f170351666d029a08fd881ddfd8cc4b49dbaff1fcc5
