@@ -11,11 +11,11 @@ KITE addresses these limitations by leveraging the Transformer architecture, whi
 
 KITE was pre-trained with a **Knowledge-Guided Pre-training Strategy (KPS)** on 965,812 molecules from ChEMBL29, then fine-tuned on eleven benchmark datasets — nine drawn from MoleculeNet together with Estrogen and MetStab. Performance was evaluated with ROC-AUC and RMSE, alongside a data-contamination analysis based on canonical SMILES.
 
-| | KITE (ours) | KPGT |
+| | KITE (original benchmark) | KPGT (published benchmark) |
 |---|---|---|
-| 8 classification tasks — avg. ROC-AUC ↑ | **0.854** | 0.843 |
-| 3 regression tasks — avg. RMSE ↓ | **1.020** | 1.175 |
-| Exact-molecule contamination ↓ | **24.9%** | 86.9% |
+| 8 classification datasets — avg. ROC-AUC ↑ | **0.854** | 0.843 |
+| 3 regression datasets — avg. RMSE ↓ | **1.020** | 1.175 |
+| Exact-molecule overlap (original audit, Table S7) ↓ | **24.9%** | 86.9% |
 
 These results show that chemically informed atom and bond features can support competitive molecular property prediction with a comparatively small pre-training corpus — less than half the size of the one used by KPGT.
 
@@ -39,8 +39,8 @@ These results show that chemically informed atom and bond features can support c
 ```
 KITE/
 ├── KGGraph/                     # chemical feature engineering
-│   ├── Data/feature/            # periodic table, period/group, bond dictionaries
-│   ├── KGGChem/                 # atom / bond / hybridization (VSEPR) utilities
+│   ├── Data/feature/            # period and group lookup
+│   └── KGGChem/                 # atom features and hybridization (VSEPR)
 ├── src/
 │   ├── data/                    # featurizer, collators, datasets, descriptors
 │   │   └── period_group_config.py
@@ -113,12 +113,10 @@ Download the pretrained weights, pre-training SMILES, UMAP split files, and
 revision results from the [KITE data and checkpoints archive on Zenodo](https://doi.org/10.5281/zenodo.24629477).
 The [KITE v1.1 source code](https://doi.org/10.5281/zenodo.24632109) is archived separately.
 
-The benchmark datasets and scaffold splits are available from the
-[KPGT data release](https://figshare.com/articles/online_resource/datasets/19914811).
-Use the original downstream CSV row order with its corresponding split files.
+The [KPGT data release](https://doi.org/10.6084/m9.figshare.19914811) contains the benchmark CSVs and scaffold splits in `datasets/<dataset>/`. Copy each dataset directory to `datasets64/`. The split indices refer to the original CSV row order.
 The [original KITE Google Drive folder](https://drive.google.com/drive/folders/1fKLCC5Lvg2vKEl_o1sF9cVRP3uFytQOI?usp=drive_link) is a mirror.
 
-Extract `checkpoints/base_64_1e6.pth` from the Zenodo data archive and place it
+From the Zenodo data ZIP, place `corpus/sampled_smiles_3.smi` in `datasets/chembl29/`. Extract `checkpoints/base_64_1e6.pth` and place it
 at `models/pretrained/base/base_64_1e6.pth`. Verify its SHA-256 checksum:
 
 ```text
@@ -143,16 +141,14 @@ KITE/
     └── pretrained/base/base_64_1e6.pth
 ```
 
-Repeat the downstream layout for other datasets, including FreeSolv for the
-regression example. The KITE overlap and baseline analyses use the split files
-from the corresponding runs. For published UMAP benchmarks, place the archived
-`umap-0.npy`, `umap-1.npy` and `umap-2.npy` in each dataset's `splits/` folder.
+For the reported UMAP results, copy the three files from `splits/umap/<dataset>/` in the Zenodo data ZIP to `datasets64/<dataset>/splits/`. These 33 archived partitions cover all eleven datasets. KITE has one recorded score per UMAP split. The original training seeds are unverified. Each of the four revision baselines has three seeds per split (22, 23 and 24).
+
+The authors confirmed that `w/o Bond` disabled all bond input features, including the five bond-type indicators. `w/o HyBo` disabled the same bond inputs and also removed the five-component atom VSEPR hybridization vector. Both variants retained all three pre-training losses, including the single masked-triplet classification loss. These definitions supersede the two checkpoint descriptions in the archived data README. The [release notes](docs/release.md#recommended-correction-to-the-data-readme) give the replacement rows for `base_wobond.pth` and `base_wohybo.pth`. The released scripts expose the full-model configuration. Reproducing the masked variants also requires the experiment-specific input masks.
 
 ## 3. Pretraining
 
 From `scripts/`, generate descriptors and fingerprints from the 965,812-SMILES
-corpus and start a GPU pretraining run. The example writes to a separate directory
-from the released checkpoint.
+corpus. The original run used AdamW, learning rate `2e-4`, weight decay `1e-6`, batch size 64 and 100,000 updates (Supporting Table S4). In v1.1, `scripts/train_kpgt.py` constructs `torch.optim.Adam` and `src/model_config.py` sets `base` weight decay to `1e-8`. To use the reported settings, change the optimizer import and constructor to `AdamW` and set `weight_decay` to `1e-6` before running the example.
 
 ```bash
 mkdir -p ../models/pretrained/reproduced
@@ -174,14 +170,13 @@ python preprocess_downstream_dataset.py --data_path ../datasets64 --dataset free
 mkdir -p ../models/downstream
 ```
 
-Run one epoch first for a clean-install check. These commands use the
-validation-selected checkpoint and report the held-out test score.
+For a clean-install check, train each example for one epoch with validation-only checkpoint selection, then evaluate its saved checkpoint.
 
 ```bash
 python finetune.py --config base --model_path ../models/pretrained/base/base_64_1e6.pth \
     --data_path ../datasets64 --dataset bace --dataset_type classification \
     --metric rocauc --split scaffold-0 --seed 22 --n_epochs 1 --n_threads 1 \
-    --lr 3e-5 --dropout 0 --weight_decay 0 --checkpoint_out ../models/downstream/bace-smoke.pth \
+    --lr 3e-5 --dropout 0 --weight_decay 0 --validation_only --checkpoint_out ../models/downstream/bace-smoke.pth \
     --output_dir ../results/bace-smoke
 python evaluation.py --config base --model_path ../models/downstream/bace-smoke.pth \
     --data_path ../datasets64 --dataset bace --dataset_type classification \
@@ -190,7 +185,7 @@ python evaluation.py --config base --model_path ../models/downstream/bace-smoke.
 python finetune.py --config base --model_path ../models/pretrained/base/base_64_1e6.pth \
     --data_path ../datasets64 --dataset freesolv --dataset_type regression \
     --metric rmse --split scaffold-0 --seed 22 --n_epochs 1 --n_threads 1 \
-    --lr 3e-5 --dropout 0 --weight_decay 0 --checkpoint_out ../models/downstream/freesolv-smoke.pth
+    --lr 3e-5 --dropout 0 --weight_decay 0 --validation_only --checkpoint_out ../models/downstream/freesolv-smoke.pth
 python evaluation.py --config base --model_path ../models/downstream/freesolv-smoke.pth \
     --data_path ../datasets64 --dataset freesolv --dataset_type regression \
     --metric rmse --split scaffold-0
@@ -209,24 +204,21 @@ recorded epoch cap and hyperparameters when reproducing reported scores.
 | `sider`    | classification | `rocauc` | 1,427 | 27 |
 | `tox21`    | classification | `rocauc` | 7,831 | 12 |
 | `toxcast`  | classification | `rocauc` | 8,575 | 617 |
-| `estrogen` | classification | `rocauc` | 3,122 | 1 |
-| `metstab`  | classification | `rocauc` | 2,267 | 1 |
+| `estrogen` | classification | `rocauc` | 3,122 | 2 |
+| `metstab`  | classification | `rocauc` | 2,267 | 2 |
 | `esol`     | regression | `rmse` | 1,128 | 1 |
 | `lipo`     | regression | `rmse` | 4,200 | 1 |
 | `freesolv` | regression | `rmse` | 642 | 1 |
 
+The two Estrogen label columns are `alpha` and `beta`. The two MetStab columns are `high` and `low`.
+
 Supported metrics: `rocauc`, `ap`, `mcc`, `acc` (classification) and `rmse`, `mae`, `r2`, `spearman`, `pearson` (regression). Evaluate the same selected checkpoint with `evaluation.py --metric mcc` or `--metric ap` to obtain additional classification metrics.
 
-### Recommended hyperparameter grid
+### Scaffold model selection
 
-| Hyperparameter | Search range |
-|---|---|
-| Learning rate (`--lr`) | 1e-6, 3e-6, 1e-5, 3e-5, 5e-5 |
-| Dropout (`--dropout`) | 0, 0.05, 0.1, 0.2 |
-| Weight decay (`--weight_decay`) | 0, 1e-6, 1e-4 |
-| Batch size (`--batch_size`) | 32,64 |
-| Predictor layers (`--n_predictor_layers`) | 1,2,3 |
-| Predictor hidden size (`--d_predictor_hidden`) | 124, 256, 512 |
+The original KITE scaffold benchmark used one run per dataset and split, a batch size of 32 and up to 100 epochs, with early stopping after 20 epochs without validation improvement. The pre-revision trainer evaluated the test set every epoch and reported the test score at the epoch chosen by validation. The rule for choosing among hyperparameter trials, including any use of those visible test scores, remains undocumented. [Pre-revision trainer](https://github.com/Nhhuyd20/KITE/blob/da9b579bdfddff1175cc92eaabdbcbe6acb4200d/src/trainer/finetune_trainer.py#L57-L84)
+
+The [Table S17 settings](docs/release.md#original-kite-scaffold-settings) give the learning rate, dropout and weight decay for all 33 original KITE runs rounded to one significant figure. For the KPGT-matched comparison, settings were selected by validation from learning rates {1e-6, 3e-6, 1e-5, 3e-5, 5e-5}, dropout rates {0, 0.05, 0.1, 0.2} and weight decays {0, 1e-6, 1e-4}. This comparison used batch size 32 and seeds 0, 1 and 2 on each of the three scaffold splits.
 
 ### Optional fine-tuning strategies
 
@@ -239,7 +231,7 @@ Supported metrics: `rocauc`, `ap`, `mcc`, `acc` (classification) and `rmse`, `ma
 
 ## 5. Reproduce model selection, splits, and loss curves
 
-Run the scripts from `scripts/`. Inspect the default six-candidate HPO grid first:
+Run the scripts from `scripts/`. The v1.1 HPO script defaults to six candidates per split, combining learning rates {1e-5, 3e-5, 5e-5} with dropout rates {0, 0.1}. Preview them with the following command.
 
 ```bash
 python run_hpo.py --model_path ../models/pretrained/base/base_64_1e6.pth \
@@ -247,10 +239,9 @@ python run_hpo.py --model_path ../models/pretrained/base/base_64_1e6.pth \
     --metric rocauc --splits scaffold-0 scaffold-1 scaffold-2 --dry_run
 ```
 
-Omit `--dry_run` to run the search. Candidate training uses the train and validation
-splits. The selected checkpoints alone are evaluated on the held-out test splits.
+Omit `--dry_run` to run the search. `run_hpo.py` fits candidates with `--validation_only`, selects by validation score and evaluates the selected checkpoint once per test split. Its default selects settings per split. This workflow is available in v1.1. The deposited files contain no completed original HPO trial log.
 
-Generate an example UMAP split without replacing an archived split:
+The original UMAP software versions are unverified. Use the archived indices for the reported results. To generate a new example partition, give it a separate name.
 
 ```bash
 python umap_split.py --data_path ../datasets64 --dataset bace \
@@ -263,6 +254,12 @@ Plot an exported training and validation loss CSV with:
 python plot_training_loss.py --loss_csv ../results/bace-smoke/loss_history.csv \
     --output ../results/bace-smoke/loss.png
 ```
+
+### Benchmark score files
+
+The [v1.1 workbook](https://github.com/Nhhuyd20/KITE/blob/v1.1/Result.xlsx) has the original KITE UMAP scores in `ablation!A103:H105` and `A109:C111`. Its FreeSolv summary reads 1.389. The three recorded split RMSEs (2.330, 1.122 and 0.619 kcal/mol) give 1.357 kcal/mol in [this checkout](Result.xlsx).
+
+On scaffold-0, the code workbook (`b99d618`) gives unitless ROC-AUCs of 0.889 for BACE and 0.920 for MetStab. Both the July paper workbook (`9a3d190`) and the article CSV (`c8b5e68`) give 0.896 and 0.863. On ESOL scaffold-2, both workbooks give RMSE 0.669 and the article CSV gives 0.668, in log₁₀ solubility units (molar concentration). The [workbook erratum](docs/release.md#historical-workbook-scores) identifies the source cells and the conflicting BACE and MetStab summaries. The original run records are still needed to reconcile them.
 
 ## 6. Extract latent features
 
@@ -337,7 +334,7 @@ This work was supported by the European Union's Horizon Europe research and inno
 
 Views and opinions expressed are those of the authors only and do not necessarily reflect those of the European Union. Neither the European Union nor the granting authority can be held responsible for them.
 
-We also thank the authors of [KPGT](https://github.com/lihan97/KPGT) and [KGG](https://github.com/Medicine-Artificial-Intelligence/KGGraph), whose work this framework builds upon.
+We also thank the authors of [KPGT](https://github.com/lihan97/KPGT) and [KGG](https://github.com/VanThinhTo/KGGraph), whose work this framework builds upon.
 
 ## License
 
