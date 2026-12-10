@@ -109,8 +109,7 @@ GPU compatible with this stack.
 
 ## 2. Download data and pretrained weights
 
-Download the pretrained weights, pre-training SMILES, UMAP split files, and
-revision results from the [KITE data and checkpoints archive on Zenodo](https://doi.org/10.5281/zenodo.24629477).
+Download `KITE_pretrained_weights_and_data.zip` from the [KITE data and checkpoints archive on Zenodo](https://doi.org/10.5281/zenodo.24629477). It contains 13 pre-trained checkpoints, 965,812 sampled ChEMBL29 SMILES, all 33 UMAP partitions, a README and SHA-256 checksums.
 The [KITE v1.1 source code](https://doi.org/10.5281/zenodo.24632109) is archived separately.
 
 The [KPGT data release](https://doi.org/10.6084/m9.figshare.19914811) contains the benchmark CSVs and scaffold splits in `datasets/<dataset>/`. Copy each dataset directory to `datasets64/`. The split indices refer to the original CSV row order.
@@ -141,9 +140,9 @@ KITE/
     └── pretrained/base/base_64_1e6.pth
 ```
 
-For the reported UMAP results, copy the three files from `splits/umap/<dataset>/` in the Zenodo data ZIP to `datasets64/<dataset>/splits/`. These 33 archived partitions cover all eleven datasets. KITE has one recorded score per UMAP split. The original training seeds are unverified. Each of the four revision baselines has three seeds per split (22, 23 and 24).
+For the reported UMAP results, copy the three files from `splits/umap/<dataset>/` in the Zenodo data ZIP to `datasets64/<dataset>/splits/`. These 33 archived partitions cover all eleven datasets. The historical KITE benchmark recorded one score per split and its training seeds are unverified. The revision's fixed-setting KITE runs and each of the four baselines use three seeds per split (22, 23 and 24).
 
-The authors confirmed that `w/o Bond` disabled all bond input features, including the five bond-type indicators. `w/o HyBo` disabled the same bond inputs and also removed the five-component atom VSEPR hybridization vector. Both variants retained all three pre-training losses, including the single masked-triplet classification loss. These definitions supersede the two checkpoint descriptions in the archived data README. The [release notes](docs/release.md#recommended-correction-to-the-data-readme) give the replacement rows for `base_wobond.pth` and `base_wohybo.pth`. The released scripts expose the full-model configuration. Reproducing the masked variants also requires the experiment-specific input masks.
+In the verified ablation replicates, `w/o Bond` retained the five bond-type indicators. `w/o HyBo` used the same bond inputs and also removed the five-component atom VSEPR hybridization vector. Both variants retained the masked-triplet prediction loss. The archived README describes the released checkpoints, and the historical seed-42 input layout remains unverified. The [release notes](docs/release.md#bond-ablation-checkpoints) give the checkpoint filenames and feature layouts.
 
 ## 3. Pretraining
 
@@ -257,7 +256,7 @@ python plot_training_loss.py --loss_csv ../results/bace-smoke/loss_history.csv \
 
 ### Benchmark score files
 
-The [v1.1 workbook](https://github.com/Nhhuyd20/KITE/blob/v1.1/Result.xlsx) has the original KITE UMAP scores in `ablation!A103:H105` and `A109:C111`. Its FreeSolv summary reads 1.389. The three recorded split RMSEs (2.330, 1.122 and 0.619 kcal/mol) give 1.357 kcal/mol in [this checkout](Result.xlsx).
+The [v1.1 workbook](https://github.com/Nhhuyd20/KITE/blob/v1.1/Result.xlsx) has the historical KITE UMAP values in `ablation!A103:H105` and `A109:C111`. The three FreeSolv entries (2.330, 1.122 and 0.619 kcal/mol) average 1.357 kcal/mol in [this checkout](Result.xlsx). The retained HPO row labels 0.619 as validation RMSE and reports 0.716 as test RMSE. The original split-2 run is unverified, so the revision omits historical FreeSolv from its UMAP test comparison.
 
 On scaffold-0, the code workbook (`b99d618`) gives unitless ROC-AUCs of 0.889 for BACE and 0.920 for MetStab. Both the July paper workbook (`9a3d190`) and the article CSV (`c8b5e68`) give 0.896 and 0.863. On ESOL scaffold-2, both workbooks give RMSE 0.669 and the article CSV gives 0.668, in log₁₀ solubility units (molar concentration). The [workbook erratum](docs/release.md#historical-workbook-scores) identifies the source cells and the conflicting BACE and MetStab summaries. The original run records are still needed to reconcile them.
 
@@ -338,4 +337,4 @@ We also thank the authors of [KPGT](https://github.com/lihan97/KPGT) and [KGG](h
 
 ## License
 
-KITE is licensed under the Apache License, Version 2.0 — see the [LICENSE](LICENSE) file for details.
+The source code is licensed under [Apache License 2.0](LICENSE). EMBL-EBI distributes the ChEMBL29 corpus under [CC BY-SA 3.0](https://www.ebi.ac.uk/chembl/).

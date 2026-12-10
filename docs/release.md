@@ -6,31 +6,23 @@ The two Zenodo records were published on 28 November 2026.
 
 | Record | Download and contents |
 | --- | --- |
-| [Data and weights, 10.5281/zenodo.24629477](https://doi.org/10.5281/zenodo.24629477) | `KITE_zenodo_data_draft.zip` contains 13 pre-training checkpoints, the 965,812-SMILES corpus, 33 UMAP partitions, revision results and `SHA256SUMS`. |
-| [Software v1.1, 10.5281/zenodo.24632109](https://doi.org/10.5281/zenodo.24632109) | `KITE-v1.1-source.zip` contains the source tree at commit `79d96690b5576c09ef43d6c8d5326b46dcab0043`, including the scripts, Dockerfile, environment files and original `Result.xlsx`. |
+| [Data and weights, 10.5281/zenodo.24629477](https://doi.org/10.5281/zenodo.24629477) | `KITE_pretrained_weights_and_data.zip` contains 13 pre-training checkpoints, 965,812 sampled ChEMBL29 SMILES, 33 UMAP partitions, a README and `SHA256SUMS`. |
+| [Software v1.1, 10.5281/zenodo.24632109](https://doi.org/10.5281/zenodo.24632109) | `KITE-v1.1-source.zip` contains the KITE v1.1 source code and scripts for preprocessing, pre-training, fine-tuning, evaluation, hyperparameter search and UMAP split generation. It also includes the Dockerfile, Conda environment files and original `Result.xlsx` workbook. The source code is licensed under Apache License 2.0. |
 
 In the data ZIP, `corpus/sampled_smiles_3.smi` belongs under `datasets/chembl29/` in the code checkout, `checkpoints/base_64_1e6.pth` under `models/pretrained/base/`, and `splits/umap/<dataset>/umap-{0,1,2}.npy` under `datasets64/<dataset>/splits/`. The UMAP arrays index train, validation and test rows in the upstream CSV order. The eleven benchmark CSVs and their scaffold splits are in `datasets/<dataset>/` inside the KPGT download. [KPGT datasets](https://doi.org/10.6084/m9.figshare.19914811)
 
-| Data ZIP directory | Results available |
-| --- | --- |
-| `results/r1_4/` | Overlap and nearest-neighbour Tanimoto summaries by dataset and scaffold for both pre-training corpora, with audit metadata. |
-| `results/r3_4/` | Matched and unmatched test-subset metrics, counts and audit metadata. The metadata identifies 33 prediction files used in the audit. The deposited results are the aggregate CSVs. |
-| `results/r3_5/` | `r3_5_runs.csv` contains the 66 fixed-setting seed-22 scaffold runs for KITE and the descriptor-only MLP. `r3_5_ablation_table.csv` contains their dataset summaries. |
+The corpus file `corpus/sampled_smiles_3.smi` was sampled from EMBL-EBI's ChEMBL29 release, which is distributed under CC BY-SA 3.0. Cite ChEMBL and attribute EMBL-EBI when reusing the corpus. [ChEMBL29 release](https://ftp.ebi.ac.uk/pub/databases/chembl/ChEMBLdb/releases/chembl_29/)
 
 Run `shasum -a 256 -c SHA256SUMS` from the extracted data ZIP. Its manifest gives `121f798208d01c8448eb0f170351666d029a08fd881ddfd8cc4b49dbaff1fcc5` for the released main checkpoint.
 
-## Recommended correction to the data README
+## Bond ablation checkpoints
 
-As checked on 1 December 2026, the public record has no description giving a correction. The README inside the published ZIP says that `w/o Bond` retained five bond-type indicators and defines `w/o HyBo` by reference to that variant. The authors confirmed that both experiments disabled all bond inputs. Both ablation checkpoints have a five-column bond-input projection and the same 21,482-class masked-triplet prediction head as full KITE. The projection width records the tensor shape. The authors' confirmation establishes which inputs were active.
+The README in the published data ZIP states that `w/o Bond` retained the five bond-type indicators. That description agrees with the verified fixed-setting ablation runs. The historical seed-42 input layout remains unverified.
 
-For a future data release, replace lines 16–17 of the extracted `README.md` with the following two rows.
-
-```markdown
-| `checkpoints/base_wobond.pth` | KITE w/o Bond disables all bond input features, including the five bond-type indicators. It retains the masked-triplet prediction loss. The experiment runner uses the filename `base_bobond.pth`. |
-| `checkpoints/base_wohybo.pth` | KITE w/o HyBo disables all bond input features and removes the five-component atom VSEPR hybridization vector. It retains the masked-triplet prediction loss. The experiment runner uses the filename `base_bohybo.pth`. |
-```
-
-The published README has SHA-256 `ba72cace459db211a5ed9de3c330e42dcacf515319e51cb07c0be28345cbccf1`. Applying just these two replacements gives `27544b1b8256621e8af688a472d5faa9e5c9d1b31f3bf2eefaeb1b2ddfecb3d6`. In a new staging copy, use that digest for the `README.md` entry in `SHA256SUMS` and run the verification command above.
+| Archived checkpoint | Verified replicated inputs and runner filename |
+| --- | --- |
+| `checkpoints/base_wobond.pth` | `w/o Bond` retains the five bond-type indicators and the masked-triplet prediction loss. The runner uses `base_bobond.pth`. |
+| `checkpoints/base_wohybo.pth` | `w/o HyBo` retains the same bond-type indicators and loss and removes the five-component atom VSEPR hybridization vector. The runner uses `base_bohybo.pth`. |
 
 ## Original KITE scaffold settings
 
@@ -50,11 +42,11 @@ Supporting Table S17 of the revised manuscript reports the selected learning rat
 | ESOL | 8e-4, 0.3, 2e-4 | 9e-4, 0.4, 9e-5 | 9e-4, 0.3, 2e-5 |
 | Lipo | 7e-4, 0, 9e-6 | 7e-4, 0.1, 3e-5 | 7e-4, 0.2, 2e-3 |
 
-The pre-revision trainer chose the epoch by validation and evaluated test scores during training. The original trial-selection rule and full-precision settings remain unverified. The v1.1 validation-only search and the separately reported KPGT-matched grid are described in the [training instructions](../README.md#scaffold-model-selection).
+The pre-revision trainer chose the epoch by validation and evaluated test scores during training. The original trial-selection rule and full-precision settings remain unverified. The [training instructions](../README.md#5-reproduce-model-selection-splits-and-loss-curves) describe the v1.1 validation-only search. The revised response describes the separate KPGT-matched grid.
 
 ## Historical workbook scores
 
-The published workbook is `KITE-1.1/Result.xlsx` in the software ZIP. Its FreeSolv UMAP RMSEs in `ablation!A109:A111` are 2.330, 1.122 and 0.619. Their mean is 1.357 kcal/mol. The v1.1 summary in `A112` reads 1.389. The [workbook in this checkout](../Result.xlsx) carries the corrected mean. [Archived v1.1 workbook](https://github.com/Nhhuyd20/KITE/blob/v1.1/Result.xlsx)
+The published workbook is `KITE-1.1/Result.xlsx` in the software ZIP. Its FreeSolv UMAP entries in `ablation!A109:A111` are 2.330, 1.122 and 0.619. Their arithmetic mean is 1.357 kcal/mol in the [workbook in this checkout](../Result.xlsx). The v1.1 summary in `A112` reads 1.389. The retained HPO row reports 0.619 as validation RMSE and 0.716 as test RMSE. The original run corresponding to the workbook entry remains unverified, so the revision omits historical FreeSolv from its UMAP test comparison. [Archived v1.1 workbook](https://github.com/Nhhuyd20/KITE/blob/v1.1/Result.xlsx)
 
 BACE and MetStab are reported as ROC-AUC on a unitless 0–1 scale. ESOL RMSE is in log₁₀ solubility units, with solubility measured in mol/L. [ESOL target definition](https://github.com/deepchem/deepchem/blob/master/datasets/delaney-processed.csv)
 
@@ -68,4 +60,4 @@ The code workbook also contains two different sets of three-split means. The BAC
 
 FreeSolv hydration free-energy RMSE is reported in kcal/mol. For the scaffold benchmark, the two historical workbooks store the integers 1248, 1423 and 2609 (`'Full score'!A19:A21` and `Sheet1!A88:A90`). The corresponding article CSV rows give 1.248, 1.423 and 2.609 kcal/mol. The workbook cells do not state a unit conversion. These scaffold entries belong to a separate experiment from the UMAP results in `ablation!A109:A112`. [FreeSolv units](https://github.com/MobleyLab/FreeSolv/blob/master/database.txt)
 
-In the current paper checkout, the July workbook is `fig/data/Result Ablation score.xlsx` and the split-score CSV used for Supporting Tables S8 and S9 is `fig/data/Score-full-eachdata.csv`. The seed-22 comparison in `results/r3_5/` used a separate fixed fine-tuning configuration.
+In the paper checkout, the July workbook is `fig/data/Result Ablation score.xlsx` and the split-score CSV used for Supporting Tables S8 and S9 is `fig/data/Score-full-eachdata.csv`. The seed-22 descriptor-only MLP comparison in Supporting Table S16 used a separate fixed fine-tuning configuration.
