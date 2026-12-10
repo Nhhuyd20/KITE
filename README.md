@@ -295,13 +295,13 @@ The 2304-d vector concatenates the fingerprint virtual-node embedding, the descr
 If you use KITE in your research, please cite:
 
 ```bibtex
-@article{nguyen2025kite,
-  title   = {KITE: A Knowledge-Infused Transformer Encoder for Molecular Property Prediction},
+@article{nguyen2026kite,
+  title   = {KITE: Knowledge-Infused Transformer Encoder for Molecular Property Prediction},
   author  = {Nguyen, Hoang-Huy and To, Van-Thinh and Truong, Tuyen Ngoc and Phan, Tieu-Long},
   journal = {ChemRxiv},
-  year    = {2025},
-  doi     = {10.26434/chemrxiv.15006882},
-  url     = {https://chemrxiv.org/doi/abs/10.26434/chemrxiv.15006882/v1}
+  year    = {2026},
+  doi     = {10.26434/chemrxiv.15006882/v1},
+  url     = {https://doi.org/10.26434/chemrxiv.15006882/v1}
 }
 ```
 
