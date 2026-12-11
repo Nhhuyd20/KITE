@@ -44,13 +44,10 @@ def extract_features(args):
         feat_drop=0,
         n_node_types=vocab.vocab_size
         ).to(device)
-    # model.load_state_dict({k.replace('module.',''):v for k,v in torch.load(args.model_path).items()})
-    # ===================================================================================
     model.load_state_dict(
-    {k.replace('module.', ''): v for k, v in torch.load(args.model_path).items()},
-    strict=False,
-)
-    # ===================================================================================
+        {k.replace('module.', ''): v for k, v in torch.load(args.model_path).items()},
+        strict=False,
+    )
 
     fps_list = []
     for batch_idx, batched_data in enumerate(loader):
@@ -61,7 +58,7 @@ def extract_features(args):
         fps = model.generate_fps(g, ecfp, md)
         fps_list.extend(fps.detach().cpu().numpy().tolist())
     np.savez_compressed(f"{args.data_path}/{args.dataset}/kpgt_{args.name}.npz", fps=np.array(fps_list))
-    print(f"The extracted features were saving at {args.data_path}/{args.dataset}/kpgt_{args.name}.npz")
+    print(f"Features saved to {args.data_path}/{args.dataset}/kpgt_{args.name}.npz")
 
 if __name__ == '__main__':  
     set_random_seed(22,1)

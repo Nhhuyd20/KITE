@@ -1,7 +1,7 @@
 """Select KITE hyperparameters on validation and evaluate selected checkpoints.
 
-The default six candidates form the revision grid. Pass a JSON file with
---grid to use a different grid, and use --dry_run to list the candidate fits.
+Six candidates are tried by default. Pass a JSON file with --grid to use a
+different grid, and --dry_run to list the candidate fits.
 """
 import argparse
 import csv

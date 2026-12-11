@@ -1,41 +1,19 @@
-"""
-================================================================================
- TẠO UMAP SPLIT CHO KPGT (MoleculeNet)  —  make_umap_split_kpgt.py
-================================================================================
+"""Create a UMAP-clustering split for fine-tuning.
 
-MỤC ĐÍCH
-    Khi finetune, KPGT chỉ ĐỌC một file split có sẵn:
-        {data_path}/{dataset}/splits/{split_name}.npy
-    File này là object array 3 phần tử [train_idxs, val_idxs, test_idxs] (chỉ số
-    dòng trong {dataset}.csv). Vì vậy `--split scaffold-0` = đọc scaffold-0.npy.
-    Muốn đổi sang UMAP split, ta chỉ cần TẠO file `umap-0.npy` cùng định dạng,
-    rồi finetune với `--split umap-0`. KHÔNG sửa code KPGT.
+The output is {data_path}/{dataset}/splits/{split_name}.npy, an object array
+[train_idx, val_idx, test_idx] of row numbers in {dataset}.csv. Use it with
+`finetune.py --split {split_name}`.
 
-PHƯƠNG PHÁP (chạy tuần tự, xem hàm main bên dưới)
-    BƯỚC 1: Đọc file CSV (cột 'smiles' + (các) cột nhãn).
-    BƯỚC 2: Tính Morgan fingerprint (mặc định 1024 bit, radius 2  — theo bài [24]).
-    BƯỚC 3: Chọn chế độ chia:
-              - per_class : phân loại đơn nhiệm nhị phân -> cluster RIÊNG từng lớp
-                            (giữ tỉ lệ lớp, ROC-AUC luôn tính được).
-              - global    : đa nhiệm / hồi quy -> cluster TOÀN BỘ (task-agnostic).
-    BƯỚC 4: UMAP giảm chiều (n_neighbors=100, min_dist=0.0 — theo [24])
-              + Agglomerative (Ward) clustering.
-    BƯỚC 5: Gán NGUYÊN cụm vào train/val/test theo tỉ lệ 80/10/10
-              (logic DeepChem ScaffoldSplitter; có chốt chặn cân bằng lớp).
-    BƯỚC 6: Kiểm tra hợp lệ + in báo cáo (kích thước, tỉ lệ lớp, Tanimoto).
-    BƯỚC 7: Lưu file .npy đúng định dạng KPGT.
+Molecules are described by Morgan fingerprints, reduced with UMAP and grouped by
+Ward agglomerative clustering, following Hernandez-Hernandez and Ballester (2023).
+Whole clusters are assigned to train, validation and test (80/10/10). A dataset
+with one binary label is clustered separately for each class.
 
-THAM SỐ MẶC ĐỊNH bám theo bài [24] "On the Best Way to Cluster NCI-60 Molecules"
-(Hernández-Hernández & Ballester, 2023): Morgan 1024/r2, UMAP nn=100/min_dist=0.0,
-agglomerative Ward, số cụm chọn bằng silhouette khi `--n_clusters auto`.
-
-CÁCH CHẠY TỪ THƯ MỤC GỐC CỦA REPO
-    python scripts/umap_split.py --data_path datasets64 --dataset bace \
+Example, from the repository root:
+    python scripts/umap_split.py --data_path datasets64 --dataset bace \\
         --seed 0 --n_clusters 20 --out /tmp/bace-umap-example.npy
 
-    Các giá trị mặc định mô tả phiên bản script này. Dùng chỉ số split đi
-    kèm dữ liệu thí nghiệm để chạy lại bảng kết quả đã báo cáo.
-================================================================================
+Use the archived split files to reproduce the reported results.
 """
 
 import argparse
@@ -48,24 +26,19 @@ from rdkit import Chem, DataStructs
 from rdkit.Chem import AllChem
 
 
-# ============================================================================ #
-#  BƯỚC 2 — FINGERPRINT
-# ============================================================================ #
 def compute_morgan(
     smiles_list: List[str], radius: int = 2, n_bits: int = 1024
 ) -> Tuple[list, np.ndarray, np.ndarray]:
-    """Tính Morgan fingerprint cho danh sách SMILES.
+    """Compute Morgan fingerprints.
 
-    Trả về:
-        fps       : list[ExplicitBitVect] — để tính Tanimoto (RDKit)
-        X         : np.ndarray (N, n_bits) uint8 — đầu vào cho UMAP
-        valid_idx : np.ndarray — VỊ TRÍ dòng (trong df gốc) parse được SMILES
+    Returns the RDKit bit vectors, the same bits as an (N, n_bits) array, and the
+    row numbers of the SMILES that could be parsed.
     """
     fps, rows, valid_idx = [], [], []
     for i, smi in enumerate(smiles_list):
         mol = Chem.MolFromSmiles(str(smi))
         if mol is None:
-            continue  # SMILES lỗi -> bỏ qua ở đây, sẽ dồn vào train sau
+            continue  # invalid SMILES go to train later
         fp = AllChem.GetMorganFingerprintAsBitVect(mol, radius, nBits=n_bits)
         arr = np.zeros((n_bits,), dtype=np.uint8)
         DataStructs.ConvertToNumpyArray(fp, arr)
@@ -73,15 +46,12 @@ def compute_morgan(
         rows.append(arr)
         valid_idx.append(i)
     if not rows:
-        raise ValueError("Không parse được SMILES nào — kiểm tra lại cột SMILES.")
+        raise ValueError("No SMILES could be parsed. Check the SMILES column.")
     return fps, np.vstack(rows), np.array(valid_idx)
 
 
-# ============================================================================ #
-#  BƯỚC 4 — UMAP GIẢM CHIỀU + AGGLOMERATIVE CLUSTERING
-# ============================================================================ #
 def umap_embed(X: np.ndarray, umap_kwargs: dict, seed: int) -> np.ndarray:
-    """Giảm chiều fingerprint bằng UMAP (metric=jaccard hợp với FP nhị phân)."""
+    """Reduce the fingerprints with UMAP."""
     import umap
 
     n = X.shape[0]
@@ -95,8 +65,7 @@ def umap_embed(X: np.ndarray, umap_kwargs: dict, seed: int) -> np.ndarray:
 
 
 def agglomerative_cluster(coords: np.ndarray, k: int) -> np.ndarray:
-    """Agglomerative (Ward) clustering. Dataset lớn (>10k) dùng ràng buộc
-    connectivity kNN để khỏi tốn O(n^2) bộ nhớ."""
+    """Ward clustering. Above 10,000 rows, a kNN connectivity graph limits memory use."""
     from sklearn.cluster import AgglomerativeClustering
 
     n = coords.shape[0]
@@ -112,8 +81,7 @@ def agglomerative_cluster(coords: np.ndarray, k: int) -> np.ndarray:
 
 
 def select_k_silhouette(coords: np.ndarray, k_min: int, k_max: int, seed: int) -> int:
-    """Chọn số cụm theo silhouette khi quét k_min..k_max (cách bài [24] dùng).
-    Lấy mẫu tối đa 4000 điểm để tính nhanh."""
+    """Choose the cluster number by silhouette score on at most 4,000 points."""
     from sklearn.metrics import silhouette_score
 
     rng = np.random.default_rng(seed)
@@ -127,15 +95,14 @@ def select_k_silhouette(coords: np.ndarray, k_min: int, k_max: int, seed: int) -
         s = silhouette_score(coords[sub], labels[sub])
         if s > best_s:
             best_s, best_k = s, k
-    print(f"    silhouette chọn k={best_k} (score={best_s:.3f})")
+    print(f"    silhouette chose k={best_k} (score={best_s:.3f})")
     return best_k
 
 
 def cluster_for_split(
     coords: np.ndarray, k_request: int, frac_train: float
 ) -> np.ndarray:
-    """Cluster, nhưng TỰ TĂNG k nếu cụm lớn nhất quá to (> frac_train*n) khiến
-    không chia nổi tỉ lệ — cần cho dataset có một vùng/scaffold áp đảo."""
+    """Cluster, raising k while the largest cluster exceeds the training fraction."""
     n = len(coords)
     k_cap = min(max(k_request, 2), max(2, n - 1), 60)
     k = max(2, min(k_request, k_cap))
@@ -149,20 +116,15 @@ def cluster_for_split(
     return clusters
 
 
-# ============================================================================ #
-#  BƯỚC 5 — GÁN CỤM VÀO TRAIN / VAL / TEST
-# ============================================================================ #
 def pack_clusters(
     clusters: np.ndarray, frac_train: float, frac_val: float
 ) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]:
-    """Xếp cụm theo kích thước giảm dần, đổ vào train tới ngưỡng frac_train, rồi
-    val tới frac_val, còn lại test — y hệt DeepChem ScaffoldSplitter (để so sánh
-    công bằng với scaffold-0). Trả về DANH SÁCH cụm (mảng chỉ số cục bộ) mỗi tập."""
+    """Assign clusters, largest first, to train, then validation, then test."""
     n = len(clusters)
     train_cut = frac_train * n
     val_cut = (frac_train + frac_val) * n
     uniq, counts = np.unique(clusters, return_counts=True)
-    order = np.argsort(-counts)  # cụm lớn nhất trước
+    order = np.argsort(-counts)  # largest first
 
     train, val, test = [], [], []
     n_tr = n_va = 0
@@ -183,8 +145,7 @@ def pack_clusters(
 def ensure_both_present(
     train: List[np.ndarray], val: List[np.ndarray], test: List[np.ndarray]
 ) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]:
-    """Chốt chặn: nếu val/test rỗng, lấy cụm NHỎ NHẤT từ pool nào còn >1 cụm
-    chuyển sang -> mỗi tập đều có mặt lớp đó (ROC-AUC luôn tính được)."""
+    """Fill an empty validation or test set with the smallest spare cluster."""
     for target in (val, test):
         if len(target) == 0:
             for donor in (train, val, test):
@@ -206,27 +167,26 @@ def split_one_group(
     k_range: Tuple[int, int],
     guard: bool,
 ) -> Tuple[list, list, list]:
-    """Chạy BƯỚC 4 + 5 cho MỘT nhóm (toàn bộ dữ liệu, hoặc 1 lớp).
-    Trả về (train, val, test) — danh sách mảng VỊ TRÍ TOÀN CỤC (trong df gốc)."""
-    # 4a) UMAP
+    """Embed, cluster and split one group of molecules.
+
+    Returns lists of row-number arrays for train, validation and test.
+    """
     coords = umap_embed(X_sub, umap_kwargs, seed)
-        # Loại điểm bị UMAP ngắt kết nối (tọa độ NaN/inf) -> dồn vào train
+    # points UMAP leaves disconnected (NaN or inf) go to train
     finite = np.isfinite(coords).all(axis=1)
     nan_glob = local_positions[~finite]
     if nan_glob.size:
-        print(f"    Cảnh báo: {nan_glob.size} điểm UMAP ngắt kết nối (NaN) -> dồn vào train.")
+        print(f"    Warning: {nan_glob.size} points disconnected in UMAP, added to train.")
     coords = coords[finite]
     local_positions = local_positions[finite]
-    # 4b) chọn số cụm
     if isinstance(n_clusters, str) and n_clusters == "auto":
         frac_test = max(1e-9, 1.0 - frac_train - frac_val)
         k = select_k_silhouette(coords, k_range[0], k_range[1], seed)
-        k = max(k, int(np.ceil(2.0 / min(frac_val, frac_test))))  # sàn để chia được
-        print(f"    -> dùng k={k} cho việc chia")
+        k = max(k, int(np.ceil(2.0 / min(frac_val, frac_test))))  # minimum k needed to fill each set
+        print(f"    using k={k}")
     else:
         k = int(n_clusters)
     clusters = cluster_for_split(coords, k, frac_train)
-    # 5) đóng gói + chốt chặn
     tr, va, te = pack_clusters(clusters, frac_train, frac_val)
     if guard:
         tr, va, te = ensure_both_present(tr, va, te)
@@ -237,14 +197,10 @@ def split_one_group(
     return tr_glob, to_glob(va), to_glob(te)
 
 
-# ============================================================================ #
-#  BƯỚC 6 — BÁO CÁO KHÁC BIỆT CẤU TRÚC TRAIN/TEST
-# ============================================================================ #
 def tanimoto_train_test_report(
     fps: list, valid_idx: np.ndarray, train_idx, test_idx, sample=1000, seed=0
 ) -> None:
-    """Với mỗi phân tử test, in Tanimoto LỚN NHẤT tới tập train (giống Fig.2b của
-    bài báo: càng thấp -> train/test càng khác biệt -> benchmark càng khó)."""
+    """Print the highest Tanimoto similarity of test molecules to the training set."""
     pos = {g: l for l, g in enumerate(valid_idx)}
     tr_local = [pos[g] for g in train_idx if g in pos]
     te_local = [pos[g] for g in test_idx if g in pos]
@@ -264,76 +220,67 @@ def tanimoto_train_test_report(
     )
 
 
-# ============================================================================ #
-#  HÀM CHÍNH — CHẠY 7 BƯỚC TUẦN TỰ
-# ============================================================================ #
 def main() -> None:
-    # ---- Đọc tham số dòng lệnh ----
     p = argparse.ArgumentParser(
-        description="Tạo UMAP split (.npy) tương thích KPGT cho MoleculeNet "
-        "(mặc định theo bài [24] + tinh chỉnh an toàn cho KPGT)."
+        description="Create a UMAP-clustering split (.npy) for fine-tuning."
     )
     p.add_argument(
-        "--data_path", default=None, help="Thư mục datasets KPGT (vd ../datasets/)"
+        "--data_path", default=None, help="datasets folder, e.g. ../datasets64"
     )
-    p.add_argument("--dataset", default=None, help="Tên dataset (vd bace, bbbp)")
+    p.add_argument("--dataset", default=None, help="dataset name, e.g. bace")
     p.add_argument(
-        "--csv", default=None, help="(thay cho data_path/dataset) CSV trực tiếp"
+        "--csv", default=None, help="CSV file, instead of data_path and dataset"
     )
     p.add_argument("--smiles_col", default="smiles")
     p.add_argument("--split_name", default="umap-0", help="-> splits/{split_name}.npy")
-    p.add_argument("--out", default=None, help="(tuỳ chọn) ghi đè đường dẫn .npy")
+    p.add_argument("--out", default=None, help="output .npy path (optional)")
     p.add_argument("--frac_train", type=float, default=0.8)
     p.add_argument("--frac_val", type=float, default=0.1)
     p.add_argument("--frac_test", type=float, default=0.1)
     p.add_argument("--mode", choices=["auto", "per_class", "global"], default="auto")
     p.add_argument(
-        "--n_clusters", default="20", help="số nguyên, hoặc 'auto' (silhouette)"
+        "--n_clusters", default="20", help="a number, or 'auto' (silhouette)"
     )
     p.add_argument("--k_min", type=int, default=2)
     p.add_argument("--k_max", type=int, default=25)
-    p.add_argument("--fp_bits", type=int, default=1024)  # [24]
-    p.add_argument("--fp_radius", type=int, default=2)  # [24]
-    p.add_argument("--umap_neighbors", type=int, default=100)  # [24]
-    p.add_argument("--umap_min_dist", type=float, default=0.0)  # [24]
+    p.add_argument("--fp_bits", type=int, default=1024)
+    p.add_argument("--fp_radius", type=int, default=2)
+    p.add_argument("--umap_neighbors", type=int, default=100)
+    p.add_argument("--umap_min_dist", type=float, default=0.0)
     p.add_argument("--umap_components", type=int, default=2)
     p.add_argument("--umap_metric", default="jaccard")
-    p.add_argument("--no_guard", action="store_true", help="Tắt chốt chặn cân bằng lớp")
+    p.add_argument("--no_guard", action="store_true", help="do not fill empty validation or test sets")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
-    # Xác định đường dẫn CSV vào và file .npy ra
     if args.csv:
         csv_path, out_path = args.csv, (args.out or "umap_split.npy")
     else:
         if not (args.data_path and args.dataset):
-            p.error("Cần --csv, hoặc cả --data_path và --dataset.")
+            p.error("give --csv, or both --data_path and --dataset")
         csv_path = os.path.join(args.data_path, args.dataset, f"{args.dataset}.csv")
         out_path = args.out or os.path.join(
             args.data_path, args.dataset, "splits", f"{args.split_name}.npy"
         )
 
-    # ===================== BƯỚC 1: ĐỌC CSV =====================
     df = pd.read_csv(csv_path)
     if args.smiles_col not in df.columns:
         raise ValueError(
-            f"Không thấy cột '{args.smiles_col}' trong {csv_path}. "
-            f"Cột hiện có: {list(df.columns)}"
+            f"Column '{args.smiles_col}' not found in {csv_path}. "
+            f"Columns: {list(df.columns)}"
         )
     n_total = len(df)
-    print(f"[BƯỚC 1] Đọc {csv_path}: {n_total} phân tử")
+    print(f"Read {csv_path}: {n_total} molecules")
 
-    # ===================== BƯỚC 2: MORGAN FINGERPRINT =====================
     print(
-        f"[BƯỚC 2] Morgan fingerprint ({args.fp_bits} bit, radius {args.fp_radius})..."
+        f"Morgan fingerprints ({args.fp_bits} bits, radius {args.fp_radius})"
     )
     fps, X, valid_idx = compute_morgan(
         df[args.smiles_col].tolist(), radius=args.fp_radius, n_bits=args.fp_bits
     )
     if len(valid_idx) < n_total:
-        print(f"    Cảnh báo: {n_total - len(valid_idx)} SMILES lỗi -> dồn vào train.")
+        print(f"    Warning: {n_total - len(valid_idx)} invalid SMILES added to train.")
 
-    # ===================== BƯỚC 3: CHỌN CHẾ ĐỘ =====================
     label_cols = [c for c in df.columns if c != args.smiles_col]
     mode = args.mode
     if mode == "auto":
@@ -349,8 +296,8 @@ def main() -> None:
         else None
     )
     print(
-        f"[BƯỚC 3] Chế độ = {mode}"
-        + (f" (cột nhãn '{label_cols[0]}')" if mode == "per_class" else "")
+        f"Mode: {mode}"
+        + (f" (label column '{label_cols[0]}')" if mode == "per_class" else "")
     )
 
     umap_kwargs = dict(
@@ -361,10 +308,9 @@ def main() -> None:
     )
     guard = (not args.no_guard) and (mode == "per_class")
 
-    # ============== BƯỚC 4+5: UMAP -> CLUSTER -> CHIA ==============
     print(
-        f"[BƯỚC 4+5] UMAP (nn={args.umap_neighbors}, min_dist={args.umap_min_dist}, "
-        f"metric={args.umap_metric}) -> agglomerative -> chia "
+        f"UMAP (nn={args.umap_neighbors}, min_dist={args.umap_min_dist}, "
+        f"metric={args.umap_metric}), clustering, split "
         f"{args.frac_train:.0%}/{args.frac_val:.0%}/{args.frac_test:.0%}"
     )
     train_g, val_g, test_g = [], [], []
@@ -381,11 +327,11 @@ def main() -> None:
             guard=False,
         )
         train_g, val_g, test_g = tr, va, te
-    else:  # per_class: cluster RIÊNG từng lớp để giữ tỉ lệ lớp
+    else:  # cluster each class separately to keep both classes
         labels_valid = labels[valid_idx]
         for cls in np.unique(labels_valid[~np.isnan(labels_valid)]):
             mask = labels_valid == cls
-            print(f"    Lớp {int(cls)}: {int(mask.sum())} phân tử")
+            print(f"    Class {int(cls)}: {int(mask.sum())} molecules")
             tr, va, te = split_one_group(
                 X[mask],
                 valid_idx[mask],
@@ -400,11 +346,10 @@ def main() -> None:
             train_g += tr
             val_g += va
             test_g += te
-        nan_glob = valid_idx[np.isnan(labels_valid)]  # nhãn NaN -> train
+        nan_glob = valid_idx[np.isnan(labels_valid)]  # missing labels go to train
         if len(nan_glob):
             train_g.append(nan_glob)
 
-    # Gộp các cụm -> mảng chỉ số; SMILES lỗi dồn vào train
     cat = lambda chunks: np.concatenate(chunks) if chunks else np.array([], dtype=int)
     train_idx, val_idx, test_idx = cat(train_g), cat(val_g), cat(test_g)
     invalid = np.setdiff1d(np.arange(n_total), valid_idx)
@@ -416,13 +361,12 @@ def main() -> None:
         np.sort(test_idx.astype(int)),
     )
 
-    # ===================== BƯỚC 6: KIỂM TRA + BÁO CÁO =====================
     allidx = np.concatenate([train_idx, val_idx, test_idx])
     assert (
         len(allidx) == n_total and len(np.unique(allidx)) == n_total
-    ), "Index bị thiếu/trùng giữa các tập!"
+    ), "missing or repeated rows across sets"
     print(
-        f"[BƯỚC 6] Kích thước: train={len(train_idx)} ({len(train_idx)/n_total:.1%}) | "
+        f"Sizes: train={len(train_idx)} ({len(train_idx)/n_total:.1%}) | "
         f"val={len(val_idx)} ({len(val_idx)/n_total:.1%}) | "
         f"test={len(test_idx)} ({len(test_idx)/n_total:.1%})"
     )
@@ -432,18 +376,17 @@ def main() -> None:
             y = y[~np.isnan(y)]
             if len(y):
                 print(
-                    f"    {nm}: tỉ lệ lớp dương = {y.mean():.3f} ({int(y.sum())}/{len(y)})"
+                    f"    {nm}: positive fraction = {y.mean():.3f} ({int(y.sum())}/{len(y)})"
                 )
     tanimoto_train_test_report(fps, valid_idx, train_idx, test_idx, seed=args.seed)
 
-    # ===================== BƯỚC 7: LƯU FILE .npy =====================
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     np.save(out_path, np.array([train_idx, val_idx, test_idx], dtype=object))
     name = os.path.splitext(os.path.basename(out_path))[0]
-    print(f"[BƯỚC 7] Đã lưu -> {out_path}\n           Finetune với:  --split {name}")
-    chk = np.load(out_path, allow_pickle=True)  # tự kiểm tra đúng cách KPGT đọc
+    print(f"Saved {out_path}\nFine-tune with: --split {name}")
+    chk = np.load(out_path, allow_pickle=True)  # reload to check the file
     print(
-        f"           Tự kiểm tra: train={len(chk[0])}, val={len(chk[1])}, test={len(chk[2])}"
+        f"Check: train={len(chk[0])}, val={len(chk[1])}, test={len(chk[2])}"
     )
 
 

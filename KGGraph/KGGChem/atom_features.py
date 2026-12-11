@@ -118,33 +118,29 @@ def get_atomic_number(atom: Chem.Atom) -> int:
     return atom.GetAtomicNum()
 
 
-# --- HÀM MỚI ĐỂ TRA CỨU TỪ JSON ---
 def get_period_group_from_json(atom: Chem.Atom, data_dict: dict) -> List[int]:
     """
-    Lấy chu kỳ và nhóm của nguyên tử từ từ điển đã tải từ JSON.
+    Look up the period and group of an atom.
 
     Args:
-        atom (Chem.Atom): Đối tượng nguyên tử RDKit.
-        data_dict (dict): Từ điển chứa dữ liệu {symbol: [period, group]}.
+        atom (Chem.Atom): RDKit atom.
+        data_dict (dict): {symbol: [period, group]} loaded from JSON.
 
     Returns:
-        list[int]: List [chu kỳ, nhóm]. Trả về [0, 0] nếu không tìm thấy hoặc có lỗi.
-                   Giá trị None (từ null trong JSON) sẽ được thay bằng 0.
+        list[int]: [period, group], or [0, 0] if missing or invalid.
     """
     symbol = atom.GetSymbol()
-    default_value = [0, 0] # Giá trị mặc định nếu không tìm thấy
+    default_value = [0, 0]
 
-    # Tra cứu trong từ điển
     period_group_raw = data_dict.get(symbol, default_value)
 
-    # Xử lý giá trị None (có thể đến từ null trong JSON)
+    # JSON null becomes 0
     try:
         period = int(period_group_raw[0]) if period_group_raw[0] is not None else 0
         group = int(period_group_raw[1]) if period_group_raw[1] is not None else 0
         return [period, group]
     except (IndexError, TypeError, ValueError):
-        # Xử lý trường hợp dữ liệu trong JSON không đúng định dạng list[int, int]
-        print(f"Cảnh báo: Dữ liệu không hợp lệ cho symbol '{symbol}' trong JSON. Trả về giá trị mặc định.")
+        print(f"Warning: invalid JSON entry for '{symbol}'. Using [0, 0].")
         return default_value
 
 # def get_atomicweight(atom: Chem.Atom) -> float:

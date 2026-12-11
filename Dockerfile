@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # The Linux GPU stack in environment-linux-gpu.yml targets linux/amd64.
-FROM mambaorg/micromamba:2.3.3@sha256:800e7ade3ffe29c9a9ac2026163131495f8197c3852e572c5835beb4e8a33cd6
+FROM docker.io/mambaorg/micromamba:2.3.3-debian12-slim@sha256:2237a6740d4f93f25e1f7f6f21a0d7065be6538ce153d130cef6dd9fe251d00c
 
 ENV DGLBACKEND=pytorch \
     MPLBACKEND=Agg \

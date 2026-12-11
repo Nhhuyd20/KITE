@@ -5,7 +5,7 @@ from src.utils import set_random_seed
 import argparse
 import torch
 from torch.utils.data import DataLoader
-from torch.optim import Adam
+from torch.optim import AdamW
 from torch.nn import MSELoss, BCEWithLogitsLoss, CrossEntropyLoss
 from torch.utils.tensorboard import SummaryWriter
 from torch.utils.data.distributed import DistributedSampler
@@ -75,7 +75,7 @@ if __name__ == '__main__':
         n_node_types=vocab.vocab_size
     ).to(device)
     # model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=True)
-    optimizer = Adam(model.parameters(), lr=config['lr'], weight_decay=config['weight_decay'])
+    optimizer = AdamW(model.parameters(), lr=config['lr'], weight_decay=config['weight_decay'])
     lr_scheduler = PolynomialDecayLR(optimizer, warmup_updates=20000, tot_updates=200000,lr=config['lr'], end_lr=1e-9,power=1)
     reg_loss_fn = MSELoss(reduction='none')
     clf_loss_fn = BCEWithLogitsLoss(weight=train_dataset._task_pos_weights.to(device),reduction='none')

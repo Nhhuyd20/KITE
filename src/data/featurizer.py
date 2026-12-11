@@ -18,7 +18,7 @@ VIRTUAL_PATH_INDICATOR = -INF
 
 
 
-N_BOND_TYPES = 5 # Số chiều của vector one-hot cho loại liên kết
+N_BOND_TYPES = 5  # length of the bond-type one-hot vector
 
 bond_featurizer_all = ConcatFeaturizer([ # 14
     partial(bond_type_one_hot, encode_unknown=True), # 5
@@ -98,10 +98,10 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
-    new_order = Chem.rdmolfiles.CanonicalRankAtoms(mol)     #Chuẩn hóa nguyên tử theo thứ tự
+    new_order = Chem.rdmolfiles.CanonicalRankAtoms(mol)  # canonical atom order
     mol = Chem.rdmolops.RenumberAtoms(mol, new_order)
     # Featurize Atoms
-    n_atoms = mol.GetNumAtoms()                             #Lấy số lượng nguyên tử trong phân tử
+    n_atoms = mol.GetNumAtoms()  # number of atoms
     atom_features = []
     
     for atom_id in range(n_atoms):
@@ -113,7 +113,7 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
         atom_featurizer_vector = atom_featurizer_all(atom) + hybri + [period_processed, group_proceesed] 
         atom_features.append(atom_featurizer_vector)
         if len(atom_featurizer_vector) != d_atom_feats:
-            print(f"CẢNH BÁO NGHIÊM TRỌNG: Độ dài feature không khớp! Expected {d_atom_feats}, Got {len(atom_featurizer_vector)} for atom {atom_id} in {smiles}. Kiểm tra lại BASE_FEATURE_LEN và HYBRI_FEATURE_LEN.")
+            print(f"ERROR: feature length mismatch. Expected {d_atom_feats}, got {len(atom_featurizer_vector)} for atom {atom_id} in {smiles}. Check BASE_FEATURE_LEN and HYBRI_FEATURE_LEN.")
     atomIDPair_to_tripletId = np.ones(shape=(n_atoms,n_atoms))*np.nan
             
     # Construct and Featurize Triplet Nodes
@@ -134,7 +134,7 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
         bonded_atoms.add(begin_atom_id)
         bonded_atoms.add(end_atom_id)
         try: 
-            # Lấy chu kỳ/nhóm từ cuối vector feature
+            # period and group are at the end of the feature vector
             begin_period = int(atom_features[begin_atom_id][-2])
             end_period = int(atom_features[end_atom_id][-2])
             begin_group = int(atom_features[begin_atom_id][-1])
@@ -142,23 +142,23 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
             #Tra cuu ID trong map
             begin_atom_pg_id = PG_MAP.get((begin_period, begin_group), -1)
             end_atom_pg_id = PG_MAP.get((end_period, end_group), -1)
-            # Lấy ID liên kết
+            # bond ID
             bond_id = bond_feature[:N_BOND_TYPES].index(1)
-            # Kiểm tra nếu tra cứu ID thất bại
+            # skip if the ID lookup failed
             if begin_atom_pg_id == -1 or end_atom_pg_id == -1:
-                print(f"Cảnh báo: Không tìm thấy ID PG cho ({begin_period},{begin_group}) hoặc ({end_period},{end_group}) trong liên kết {begin_atom_id}-{end_atom_id} của {smiles}. Bỏ qua triplet.")            
+                print(f"Warning: no period/group ID for ({begin_period},{begin_group}) or ({end_period},{end_group}) in bond {begin_atom_id}-{end_atom_id} of {smiles}. Triplet skipped.")
                 continue
-            #Gọi vocab.index với các ID số nguyên
+            # vocab.index takes integer IDs
             triplet_labels.append(vocab.index(begin_atom_pg_id, end_atom_pg_id, bond_id))
             
         except IndexError:
-            print(f"Lỗi IndexError khi truy cập chu kỳ/nhóm cho liên kết {begin_atom_id}-{end_atom_id} của {smiles}. Kiểm tra độ dài D_ATOM_FEATS và cách tạo atom_features.")
-            continue # Bỏ qua triplet này
-        except ValueError: # Lỗi từ .index(1) của bond_feature
-            print(f"Lỗi ValueError khi tìm bond_id cho liên kết {begin_atom_id}-{end_atom_id} của {smiles}. Kiểm tra bond_feature.")
-            continue # Bỏ qua triplet này
-        except Exception as e: # Bắt các lỗi khác
-            print(f"Lỗi không xác định khi xử lý liên kết {begin_atom_id}-{end_atom_id} của {smiles}: {e}")
+            print(f"IndexError reading period/group for bond {begin_atom_id}-{end_atom_id} of {smiles}. Check D_ATOM_FEATS and atom_features.")
+            continue
+        except ValueError:  # raised by bond_feature.index(1)
+            print(f"ValueError finding the bond ID for bond {begin_atom_id}-{end_atom_id} of {smiles}. Check bond_feature.")
+            continue
+        except Exception as e:
+            print(f"Unexpected error for bond {begin_atom_id}-{end_atom_id} of {smiles}: {e}")
             continue
         virtual_atom_and_virtual_node_labels.append(0)
         atomIDPair_to_tripletId[begin_atom_id,end_atom_id] = atomIDPair_to_tripletId[end_atom_id,begin_atom_id] = triplet_id   #Dung der cap nhan tham so vao triplet 
@@ -174,16 +174,16 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
                 atom_pg_id = PG_MAP.get((period, group), -1)
                 
                 if atom_pg_id == -1:
-                    print(f"Cảnh báo: Không tìm thấy ID PG cho nguyên tử đơn lẻ {atom_id} ({period},{group}) của {smiles}. Bỏ qua triplet.")
+                    print(f"Warning: no period/group ID for single atom {atom_id} ({period},{group}) of {smiles}. Triplet skipped.")
                     continue
                 
-                # Gọi vocab.index với ID nguyên tử và placeholder cho nguyên tử/liên kết ảo
+                # placeholders stand in for the missing atom and bond
                 triplet_labels.append(vocab.index(atom_pg_id,999,999))
             except IndexError:
-                print(f"Lỗi IndexError khi truy cập chu kỳ/nhóm cho nguyên tử đơn lẻ {atom_id} của {smiles}.")
+                print(f"IndexError reading period/group for single atom {atom_id} of {smiles}.")
                 continue
             except Exception as e:
-                print(f"Lỗi không xác định khi xử lý nguyên tử đơn lẻ {atom_id} của {smiles}: {e}")
+                print(f"Unexpected error for single atom {atom_id} of {smiles}: {e}")
                 continue
             virtual_atom_and_virtual_node_labels.append(VIRTUAL_ATOM_INDICATOR)
     # Construct and Featurize Paths between Triplets 
@@ -199,7 +199,7 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
         node_ids = node_ids[~np.isnan(node_ids)]
         if len(node_ids) >= 2:
             new_edges = list(permutations(node_ids,2))
-            edges.extend(new_edges)    # Thêm các cạnh từ line graph    
+            edges.extend(new_edges)  # edges from the line graph
             new_paths = [[new_edge[0]]+[VIRTUAL_PATH_INDICATOR]*(max_length-2)+[new_edge[1]] for new_edge in new_edges]
             paths.extend(new_paths)
             n_new_edges = len(new_edges)
@@ -222,14 +222,14 @@ def smiles_to_graph(smiles, vocab, max_length=5, n_virtual_nodes=8, add_self_loo
                 triplet_path = triplet_ids[1:-1]
                 triplet_path = [path_start_triplet_id]+triplet_path+[VIRTUAL_PATH_INDICATOR]*(max_length-len(triplet_path)-2)+[path_end_triplet_id]
                 paths.append(triplet_path)
-                edges.append([path_start_triplet_id, path_end_triplet_id])   # Thêm cạnh từ molecule graph
+                edges.append([path_start_triplet_id, path_end_triplet_id])  # edge from the molecular graph
                 line_graph_path_labels.append(0)
                 mol_graph_path_labels.append(1)
                 virtual_path_labels.append(0)
                 self_loop_labels.append(0)
     for n in range(n_virtual_nodes):
         for i in range(len(atom_pairs_features_in_triplets)-n):
-            edges.append([len(atom_pairs_features_in_triplets), i])    # Thêm cạnh nối nút ảo   
+            edges.append([len(atom_pairs_features_in_triplets), i])  # edge to the virtual node
             edges.append([i, len(atom_pairs_features_in_triplets)])
             paths.append([len(atom_pairs_features_in_triplets)]+[VIRTUAL_PATH_INDICATOR]*(max_length-2)+[i])
             paths.append([i]+[VIRTUAL_PATH_INDICATOR]*(max_length-2)+[len(atom_pairs_features_in_triplets)])
@@ -286,7 +286,7 @@ def smiles_to_graph_tune(smiles, max_length=5, n_virtual_nodes=8, add_self_loop=
         atom_featurizer_vector = atom_featurizer_all(atom) + hybri + [period_processed, group_proceesed] 
         atom_features.append(atom_featurizer_vector)
         if len(atom_featurizer_vector) != d_atom_feats:
-            print(f"CẢNH BÁO NGHIÊM TRỌNG: Độ dài feature không khớp! Expected {d_atom_feats}, Got {len(atom_featurizer_vector)} for atom {atom_id} in {smiles}. Kiểm tra lại BASE_FEATURE_LEN và HYBRI_FEATURE_LEN.")
+            print(f"ERROR: feature length mismatch. Expected {d_atom_feats}, got {len(atom_featurizer_vector)} for atom {atom_id} in {smiles}. Check BASE_FEATURE_LEN and HYBRI_FEATURE_LEN.")
     atomIDPair_to_tripletId = np.ones(shape=(n_atoms,n_atoms))*np.nan
     # Construct and Featurize Triplet Nodes
     ## bonded atoms
