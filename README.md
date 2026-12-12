@@ -96,7 +96,7 @@ GPU compatible with this stack.
 ## 2. Download data and pretrained weights
 
 Download `KITE_pretrained_weights_and_data.zip` from the [KITE data and checkpoints archive on Zenodo](https://doi.org/10.5281/zenodo.24629477). It contains 13 pre-trained checkpoints, 965,812 sampled ChEMBL29 SMILES, all 33 UMAP partitions, a README and SHA-256 checksums.
-The [KITE source code](https://doi.org/10.5281/zenodo.24632108) is archived separately.
+The [KITE source code](https://doi.org/10.5281/zenodo.25107915) is archived separately.
 
 The [KPGT data release](https://doi.org/10.6084/m9.figshare.19914811) contains the benchmark CSVs and scaffold splits in `datasets/<dataset>/`. Copy each dataset directory to `datasets64/`. The split indices refer to the original CSV row order.
 The [original KITE Google Drive folder](https://drive.google.com/drive/folders/1fKLCC5Lvg2vKEl_o1sF9cVRP3uFytQOI?usp=drive_link) is a mirror.
@@ -132,7 +132,7 @@ In the repeated ablation runs, `w/o Bond` keeps the five bond-type indicators. `
 
 ## 3. Pre-training
 
-From `scripts/`, generate the descriptors and fingerprints, then pre-train. Pre-training uses AdamW with learning rate `2e-4`, weight decay `1e-6`, batch size 64 and 100,000 steps (paper, Table S4).
+From `scripts/`, generate the descriptors and fingerprints, then pre-train. Pre-training uses AdamW with learning rate `2e-4`, weight decay `1e-6`, batch size 64 and 100,000 steps (paper, Table S5).
 
 ```bash
 mkdir -p ../models/pretrained/reproduced
@@ -199,7 +199,7 @@ Supported metrics are `rocauc`, `ap`, `mcc` and `acc` for classification, and `r
 
 The original KITE scaffold benchmark used one run per dataset and split, batch size 32, up to 100 epochs and early stopping with patience 20. The [trainer used then](https://github.com/Nhhuyd20/KITE/blob/da9b579bdfddff1175cc92eaabdbcbe6acb4200d/src/trainer/finetune_trainer.py#L57-L84) evaluated the test set at every epoch and reported the test score of the epoch chosen on validation. How hyperparameter trials were chosen, including whether those test scores were used, is not documented.
 
-The learning rate, dropout and weight decay of all 33 original runs are in Table S6 of the paper, rounded to one significant figure.
+The learning rate, dropout and weight decay of all 33 original runs are in Table S7 of the paper, rounded to one significant figure.
 
 For KPGT-sub (KPGT pre-trained on the KITE molecules), settings were chosen on validation from learning rates {1e-6, 3e-6, 1e-5, 3e-5, 5e-5}, dropout {0, 0.05, 0.1, 0.2} and weight decay {0, 1e-6, 1e-4}, with batch size 32 and seeds 0, 1 and 2 on each of the three scaffold splits. Score files and checkpoints use the earlier name `KPGT-matched`. The checkpoint is `checkpoints/kpgt_matched.pth`.
 
